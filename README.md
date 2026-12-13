@@ -23,3 +23,9 @@ Use one JSON object per line with an ISO timestamp including an offset, a platfo
 | --- | --- | --- | --- |
 | windows | 4624 | 4625 | 4732 |
 | linux | session_open | auth_failed | group_add |
+
+## Testler / Tests
+
+```sh
+python3 -m unittest -v
+```

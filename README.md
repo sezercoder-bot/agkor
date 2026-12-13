@@ -29,3 +29,16 @@ Use one JSON object per line with an ISO timestamp including an offset, a platfo
 ```sh
 python3 -m unittest -v
 ```
+
+## Rust motoru / Rust engine
+
+Aynı JSONL dosyasını Rust ile incelemek için tam RFC 3339 zaman damgaları kullan. Sırasıyla dosya, eşik ve dakika girilir. İlk derlemede Cargo bağımlılıkları indirir.
+
+The native CLI sorts by UTC then input line, counts each platform/host/account independently and emits JSON. Supply RFC 3339 timestamps including seconds and an offset. The Python command above remains available for more flexible ISO input. Both engines sort in memory.
+
+~~~sh
+cargo test --locked
+cargo run --locked -- events.jsonl 3 5 > rust-result.json
+python3 agkor.py > python-result.json
+python3 -c 'import json; assert json.load(open("rust-result.json")) == json.load(open("python-result.json"))'
+~~~

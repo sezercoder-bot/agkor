@@ -1,0 +1,6 @@
+{"time":"2026-01-01T10:00:00Z","platform":"windows","host":"lab","account":"demo","event":4625}
+{"time":"2026-01-01T10:01:00Z","platform":"windows","host":"lab","account":"demo","event":4625}
+{"time":"2026-01-01T10:02:00Z","platform":"linux","host":"box","account":"demo","event":"auth_failed"}
+{"time":"2026-01-01T10:03:00Z","platform":"windows","host":"lab","account":"demo","event":4625}
+{"time":"2026-01-01T10:04:00Z","platform":"windows","host":"lab","account":"demo","event":4624}
+{"time":"2026-01-01T10:05:00Z","platform":"linux","host":"box","account":"demo","event":"group_add"}

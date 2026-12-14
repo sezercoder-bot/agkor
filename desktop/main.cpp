@@ -1,5 +1,7 @@
 #include "ui.h"
+#include <QCheckBox>
 #include <QComboBox>
+#include <QDateTime>
 #include <QEventLoop>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -28,6 +30,19 @@ public:
     if (code == "group_change")
       return "Grup değişikliği";
     return code;
+  }
+  QByteArray csv() const {
+    QByteArray bytes = "utc,platform,reason,source_line\r\n";
+    for (auto value : rows) {
+      auto row = value.toObject();
+      // Only normalized timestamps, enum names and line numbers from the Rust
+      // engine.
+      bytes += row["time"].toString().toUtf8() + "," +
+               row["platform"].toString().toUtf8() + "," +
+               row["reason"].toString().toUtf8() + "," +
+               QByteArray::number(row["line"].toInt()) + "\r\n";
+    }
+    return bytes;
   }
   void refresh(QJsonArray a, QString platform, QString code, QString hour) {
     beginResetModel();
@@ -85,7 +100,27 @@ class Window : public QWidget {
   QLabel *fileLabel, *status, *matched;
   QLabel *values[4];
   QPushButton *save, *analyze, *open, *demo;
+  QPushButton *saveCsv;
+  QCheckBox follow{"Dosyayı izle"};
+  QTimer poll;
+  QString selectedHour;
+  QByteArray observed;
   bool busy = false;
+
+  static QByteArray signature(const QString &path) {
+    QFileInfo info(path);
+    if (!info.isFile() || !info.isReadable())
+      return {};
+    return QByteArray::number(info.size()) + "/" +
+           QByteArray::number(info.lastModified().toMSecsSinceEpoch()) + "/" +
+           QByteArray::number(info.metadataChangeTime().toMSecsSinceEpoch());
+  }
+  void checkSource() {
+    if (busy || !follow.isChecked())
+      return;
+    if (signature(source) != observed)
+      load(source, true);
+  }
   QString binary() const {
     return QCoreApplication::applicationDirPath() + "/agkor";
   }
@@ -96,12 +131,14 @@ class Window : public QWidget {
     findings.refresh(
         report.value("alerts").toArray(), platform.currentData().toString(),
         kind.currentData().toString(), hour.currentData().toString());
+    saveCsv->setEnabled(!busy && findings.rowCount() > 0);
     matched->setText(QString("%1 bulgu").arg(findings.rowCount()));
   }
   void toggle(bool working) {
     busy = working;
     for (auto b : {open, demo, analyze})
       b->setEnabled(!working);
+    saveCsv->setEnabled(!working && findings.rowCount() > 0);
     threshold.setEnabled(!working);
     minutes.setEnabled(!working);
     save->setEnabled(!working && !report.isEmpty());
@@ -139,6 +176,8 @@ class Window : public QWidget {
       auto prefix = bucket.left(13);
       hour.addItem(QString(prefix).replace("T", " ") + ":00", prefix);
     }
+    const int index = hour.findData(selectedHour);
+    hour.setCurrentIndex(index < 0 ? 0 : index);
     auto counts = obj["counts"].toObject();
     int nums[] = {obj["events"].toInt(), counts["failure"].toInt(),
                   counts["success"].toInt(),
@@ -147,19 +186,29 @@ class Window : public QWidget {
       values[i]->setNum(nums[i]);
     filter();
     toggle(false);
-    status->setText("Analiz tamamlandı. JSON raporu tüm bulguları ve saatlik "
-                    "özeti içerir.");
+    status->setText(
+        follow.isChecked()
+            ? "İzleme açık  ·  Son analiz " +
+                  QTime::currentTime().toString("HH:mm:ss")
+            : "Analiz tamamlandı. JSON raporu tüm bulguları ve saatlik "
+              "özeti içerir.");
   }
-  void load(QString name) {
+  void load(QString name, bool updating = false) {
     if (name.isEmpty() || busy)
       return;
+    if (!updating && source != name)
+      follow.setChecked(false);
+    selectedHour = updating ? hour.currentData().toString() : QString();
     source = QFileInfo(name).absoluteFilePath();
+    observed = signature(source);
     fileLabel->setToolTip(source);
     fileLabel->setText(fileLabel->fontMetrics().elidedText(
         QFileInfo(source).fileName(), Qt::ElideMiddle, 240));
     clearReport();
-    platform.setCurrentIndex(0);
-    kind.setCurrentIndex(0);
+    if (!updating) {
+      platform.setCurrentIndex(0);
+      kind.setCurrentIndex(0);
+    }
     QFileInfo f(source);
     if (!f.isFile() || !f.isReadable() || f.size() > 16 * 1024 * 1024) {
       fail("En fazla 16 MiB boyutunda okunabilir bir JSONL dosyası seçin.");
@@ -188,22 +237,37 @@ public:
     auto col = new QVBoxLayout(this);
     col->setContentsMargins(28, 25, 28, 22);
     col->setSpacing(18);
-    auto top = ui::header("AĞKOR", "Olay inceleme", "A");
+    auto top = ui::header("AĞKOR", "Olay inceleme · 1.0", "A");
     demo = ui::button("Örnek");
     open = ui::button("Dosya aç");
     save = ui::button("JSON kaydet", true);
-    for (auto b : {demo, open, save})
+    saveCsv = ui::button("Görünümü CSV kaydet");
+    for (auto b : {demo, open, saveCsv, save})
       top->addWidget(b);
     col->addLayout(top);
     auto options = new QHBoxLayout;
     fileLabel = ui::label("", "color:#99d7ce;font-weight:bold");
     options->addWidget(fileLabel);
     options->addStretch();
+    options->addWidget(&follow);
+    follow.setToolTip("Dosyada değişiklik varsa 3 saniyede bir analizi yenile");
+    poll.setInterval(3000);
+    connect(&poll, &QTimer::timeout, this, &Window::checkSource);
+    connect(&follow, &QCheckBox::toggled, this, [this](bool enabled) {
+      if (enabled)
+        poll.start();
+      else
+        poll.stop();
+      if (!busy)
+        status->setText(enabled ? "İzleme açık  ·  3 saniye"
+                                : "İzleme kapalı.");
+    });
     threshold.setRange(1, 10000);
     threshold.setValue(3);
     minutes.setRange(1, 1440);
     minutes.setValue(5);
     auto modified = [this] {
+      follow.setChecked(false);
       clearReport();
       status->setText(
           "Eşik değişti. Raporu güncellemek için Analiz et düğmesine basın.");
@@ -286,6 +350,16 @@ public:
           this, "Olay dosyası", {}, "JSON Lines (*.jsonl *.ndjson);;Tümü (*)"));
     });
     connect(analyze, &QPushButton::clicked, this, [this] { load(source); });
+    connect(saveCsv, &QPushButton::clicked, this, [this] {
+      const auto data = findings.csv();
+      const auto path = QFileDialog::getSaveFileName(
+          this, "Görünen satırları kaydet", "bulgular.csv", "CSV (*.csv)");
+      if (!path.isEmpty())
+        status->setText(QFileInfo(path) != QFileInfo(source) &&
+                                ui::write(path, data)
+                            ? "CSV kaydedildi."
+                            : "Farklı ve yazılabilir bir dosya seçin.");
+    });
     connect(save, &QPushButton::clicked, this, [this] {
       auto path = QFileDialog::getSaveFileName(
           this, "Tüm raporu kaydet", "agkor-report.json", "JSON (*.json)");
@@ -328,6 +402,10 @@ public:
       std::cerr << "test failed at " << __LINE__ << "\n";
       return false;
     }
+    if (!saveCsv->isEnabled() || findings.csv().count('\n') != 2 ||
+        !findings.csv().contains(",linux,group_change,6") ||
+        findings.csv().contains("demo"))
+      return false;
     auto path = tmp.filePath("report.json");
     if (!exportTo(path) || exportTo(source)) {
       std::cerr << "test failed at " << __LINE__ << "\n";
@@ -355,6 +433,28 @@ public:
       std::cerr << "test failed at " << __LINE__ << "\n";
       return false;
     }
+    auto live = tmp.filePath("live.jsonl");
+    if (!QFile::copy(sample(), live))
+      return false;
+    load(live);
+    finish();
+    follow.setChecked(true);
+    platform.setCurrentIndex(2);
+    if (!ui::write(live, "{}\n"))
+      return false;
+    checkSource();
+    finish();
+    if (saveCsv->isEnabled() || save->isEnabled())
+      return false;
+    QFile demoFile(sample());
+    if (!demoFile.open(QIODevice::ReadOnly) ||
+        !ui::write(live, demoFile.readAll()))
+      return false;
+    checkSource();
+    finish();
+    if (!saveCsv->isEnabled() || platform.currentIndex() != 2 ||
+        findings.rowCount() != 1)
+      return false;
     load(path);
     finish();
     return !save->isEnabled() && findings.rowCount() == 0 && !busy;
@@ -363,6 +463,11 @@ public:
 int main(int argc, char **argv) {
   QApplication app(argc, argv);
   app.setDesktopFileName("agkor-desktop");
+  app.setApplicationVersion("1.0.0");
+  if (app.arguments().contains("--version")) {
+    std::cout << "AĞKOR 1.0.0\n";
+    return 0;
+  }
   ui::theme(app);
   Window w;
   w.show();

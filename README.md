@@ -1,5 +1,9 @@
 # AĞKOR
 
+**[v1.0.0 · Debian 13 · Sürüm notları / Release notes](CHANGELOG.md)**
+
+**Dosyayı izle** ile JSONL güncellemelerini takip et. Filtrelenmiş listeyi CSV olarak kaydet. Monitor an exported file and save filtered findings to CSV.
+
 [MIT License](LICENSE) · Türkçe / English
 
 ## Masaüstü / Qt 6 desktop
@@ -21,7 +25,7 @@ Menü kısayoluyla kurmak istersen aşağıdaki komutları depo kökünde çalı
 
 ~~~sh
 make deb
-sudo apt install ./dist/agkor-desktop_0.1.0_$(dpkg --print-architecture).deb
+sudo apt install ./dist/agkor-desktop_1.0.0_$(dpkg --print-architecture).deb
 ~~~
 
 ## Komut satırı / CLI

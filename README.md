@@ -76,3 +76,15 @@ cargo run --locked -- --hourly - 3 5 < events.jsonl
 Standart girdiyi okumak için dosya adı yerine eksi işareti kullan. UTC saatlerine göre gruplanan faaliyetler makine ve kullanıcı adlarını içermez.
 
 The optional hourly_utc object groups all events by UTC hour, even when the source offsets differ. Hours without records are omitted. Only aggregated event counts appear in the buckets.
+
+## Değişen kayıtları izle / Monitor an export
+
+~~~sh
+python3 watch.py events.jsonl --once
+python3 watch.py events.jsonl --interval 3 --threshold 3 --minutes 5
+python3 -m unittest test_watch
+~~~
+
+Kendi yerel JSONL çıktını üç saniye arayla denetle. İlk satırda mevcut bulgular, sonraki değişikliklerde eklenen ve kaybolan bulgular görünür. Çıkış için Ctrl+C kullan.
+
+This CLI polls a regular local export up to 16 MiB. It reads the full file after metadata changes, preserves the last valid snapshot through parse errors and retries. Publish complete snapshots by atomic replacement. Changes between polls can be missed. Identity includes line number, UTC time, platform and reason, so reordering can produce removals and additions. It does not collect operating system logs.

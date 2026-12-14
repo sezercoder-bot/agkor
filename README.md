@@ -1,6 +1,6 @@
 # AĞKOR
 
-**[v1.2.0 · Debian 13 · Sürüm notları / Release notes](CHANGELOG.md)**
+**[v1.3.0 · Debian 13 · Sürüm notları / Release notes](CHANGELOG.md)**
 
 **Dosyayı izle** ile JSONL güncellemelerini takip et. Filtrelenmiş listeyi CSV olarak kaydet. Monitor an exported file and save filtered findings to CSV.
 
@@ -25,7 +25,7 @@ Menü kısayoluyla kurmak istersen aşağıdaki komutları depo kökünde çalı
 
 ~~~sh
 make deb
-sudo apt install ./dist/agkor-desktop_1.2.0_$(dpkg --print-architecture).deb
+sudo apt install ./dist/agkor-desktop_1.3.0_$(dpkg --print-architecture).deb
 ~~~
 
 ## Komut satırı / CLI
@@ -109,3 +109,9 @@ python3 agkor.py events.jsonl --chains
 Örnekte 4. ve 5. satırlar ilk zincire bağlanır. 6. satır farklı bir sisteme ait olduğu için zincir dışında kalır. Masaüstündeki **Zincire bağlı** filtresi ilişkili uyarıları gösterir. CSV son sütununda rapora özgü zincir numarası bulunur.
 
 With `--chains`, the latest threshold crossing can link to the next qualifying success for the same platform, host and account. The first group change after that success can join the chain. Each step has an inclusive time window. A new success resets the pending group link. Source line numbers survive UTC sorting. The JSON `chains` list contains failure, success and optional group line references. Chains identify events to review and cannot establish causation. The default CLI output remains compatible.
+
+## Saatlik dağılım / Hourly activity
+
+**Saatlik dağılım** sekmesinde en fazla başarısız giriş görülen saati bul. Satıra çift tıklayarak o saatin bulgularına geç. **Grup değişimli zincir** filtresi, başarısız girişler ve başarılı giriş sonrasında bir grup değişikliği de görülen zincirleri gösterir. **Saatleri CSV kaydet** ile saatlik tabloyu dışa aktar.
+
+The hourly tab covers observed UTC hours across all systems. The failure percentage uses successful and failed sign-ins only. Hours with group changes alone show a dash and an empty CSV percentage. Findings filters apply to the findings export. The full JSON report remains unchanged.

@@ -1,3 +1,9 @@
+# AĞKOR 1.3.0 · 2026-12-14
+
+**Saatlik dağılım** sekmesinde en fazla başarısız giriş görülen saati bul. Satıra çift tıklayarak o saatin bulgularına geç. **Grup değişimli zincir** filtresi, başarısız girişler ve başarılı giriş sonrasında bir grup değişikliği de görülen zincirleri gösterir. **Saatleri CSV kaydet** ile saatlik tabloyu dışa aktar.
+
+The hourly tab covers observed UTC hours across all systems. The failure percentage uses successful and failed sign-ins only. Hours with group changes alone show a dash and an empty CSV percentage. Findings filters apply to the findings export. The full JSON report remains unchanged.
+
 # AĞKOR 1.2.0 · 2026-12-14
 
 **Zincire bağlı** filtresi aynı sistem, makine ve hesap için eşik uyarısını izleyen başarılı girişi gösterir. Süre içindeki ilk grup değişikliği varsa zincire katılır. Her rapor kendi numaralarını kullanır. Zincirler birer inceleme ipucudur.

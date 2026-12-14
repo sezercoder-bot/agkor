@@ -1,4 +1,7 @@
 #include "ui.h"
+#include "activity.h"
+#include <QTabWidget>
+#include <QSet>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
@@ -54,9 +57,12 @@ public:
     beginResetModel();
     rows = {};
     links.clear();
+    QSet<int> linkedGroups;
     int number = 0;
     for (const auto &chain : chains) {
       ++number;
+      if (chain.toObject().value("group_line").toInt() > 0)
+        linkedGroups.insert(number);
       for (const auto field : {"failure_line", "success_line", "group_line"}) {
         int line = chain.toObject().value(field).toInt();
         if (line > 0)
@@ -67,7 +73,8 @@ public:
       auto r = row.toObject();
       if ((platform.isEmpty() || r["platform"].toString() == platform) &&
           (code.isEmpty() || r["reason"].toString() == code ||
-           (code == "linked" && links.contains(r["line"].toInt()))) &&
+           (code == "linked" && links.contains(r["line"].toInt())) ||
+           (code == "three" && linkedGroups.contains(links.value(r["line"].toInt())))) &&
           (hour.isEmpty() || r["time"].toString().startsWith(hour)))
         rows.append(row);
     }
@@ -116,6 +123,22 @@ class Window : public QWidget {
   QString source;
   QJsonObject report;
   Findings findings;
+  Activity activity;
+  QTabWidget *views;
+  QLabel *peak;
+  bool showHours() const { return views->currentIndex() == 1; }
+  bool canExport() const {
+    return showHours() ? activity.rowCount() > 0 : findings.rowCount() > 0;
+  }
+  void selectHour(int index) {
+    const auto key = activity.prefix(index);
+    if (key.isEmpty())
+      return;
+    platform.setCurrentIndex(0);
+    kind.setCurrentIndex(0);
+    hour.setCurrentIndex(hour.findData(key));
+    views->setCurrentIndex(0);
+  }
   QComboBox platform, kind, hour;
   QSpinBox threshold, minutes;
   QLabel *fileLabel, *status, *matched;
@@ -153,7 +176,7 @@ class Window : public QWidget {
         report.value("alerts").toArray(), report.value("chains").toArray(),
         platform.currentData().toString(),
         kind.currentData().toString(), hour.currentData().toString());
-    saveCsv->setEnabled(!busy && findings.rowCount() > 0);
+    saveCsv->setEnabled(!busy && canExport());
     matched->setText(QString("%1 bulgu · toplam %2 zincir").arg(findings.rowCount())
                          .arg(report.value("chains").toArray().size()));
   }
@@ -161,7 +184,7 @@ class Window : public QWidget {
     busy = working;
     for (auto b : {open, demo, analyze})
       b->setEnabled(!working);
-    saveCsv->setEnabled(!working && findings.rowCount() > 0);
+    saveCsv->setEnabled(!working && canExport());
     threshold.setEnabled(!working);
     minutes.setEnabled(!working);
     save->setEnabled(!working && !report.isEmpty());
@@ -170,6 +193,8 @@ class Window : public QWidget {
   }
   void clearReport() {
     report = {};
+    activity.resetHours({});
+    peak->setText(activity.summary());
     hour.blockSignals(true);
     hour.clear();
     hour.addItem("Tüm saatler", "");
@@ -199,6 +224,8 @@ class Window : public QWidget {
       return;
     }
     report = obj;
+    activity.resetHours(obj.value("hourly_utc").toObject());
+    peak->setText(activity.summary());
     for (const auto &bucket : obj.value("hourly_utc").toObject().keys()) {
       auto prefix = bucket.left(13);
       hour.addItem(QString(prefix).replace("T", " ") + ":00", prefix);
@@ -264,7 +291,7 @@ public:
     auto col = new QVBoxLayout(this);
     col->setContentsMargins(28, 25, 28, 22);
     col->setSpacing(18);
-    auto top = ui::header("AĞKOR", "Olay inceleme · 1.2", "A");
+    auto top = ui::header("AĞKOR", "Olay inceleme · 1.3", "A");
     demo = ui::button("Örnek");
     open = ui::button("Dosya aç");
     save = ui::button("JSON kaydet", true);
@@ -325,8 +352,13 @@ public:
       cards->addWidget(panel);
     }
     col->addLayout(cards);
+    views = new QTabWidget;
+    views->setStyleSheet("QTabWidget::pane{border:none} QTabBar::tab{background:#1a202b;padding:9px 18px;color:#afbbc9} QTabBar::tab:selected{color:#f1c77e;border-bottom:2px solid #f1c77e}");
+    auto *alertsPane = new QWidget;
+    auto *alertsLayout = new QVBoxLayout(alertsPane);
+    alertsLayout->setContentsMargins(0, 12, 0, 0);
+    views->addTab(alertsPane, "Bulgular");
     auto line = new QHBoxLayout;
-    line->addWidget(ui::label("İnceleme listesi", "font:bold 17px"));
     matched = ui::label("", "color:#98a4b6");
     line->addWidget(matched);
     line->addStretch();
@@ -338,12 +370,13 @@ public:
          {"repeated_failures", "success_after_failures", "group_change"})
       kind.addItem(Findings::reason(code), code);
     kind.addItem("Zincire bağlı", "linked");
+    kind.addItem("Grup değişimli zincir", "three");
     kind.setToolTip("Zincirler aynı makine ve hesapta ilişkili uyarıları gösterir.");
     for (auto box : {&hour, &platform, &kind}) {
       line->addWidget(box);
       connect(box, &QComboBox::currentIndexChanged, this, [this] { filter(); });
     }
-    col->addLayout(line);
+    alertsLayout->addLayout(line);
     auto table = new QTableView;
     table->setModel(&findings);
     table->verticalHeader()->hide();
@@ -358,7 +391,33 @@ public:
     table->setColumnWidth(1, 150);
     table->setColumnWidth(3, 90);
     table->setColumnWidth(4, 90);
-    col->addWidget(table, 1);
+    alertsLayout->addWidget(table, 1);
+    auto *activityPane = new QWidget;
+    auto *activityLayout = new QVBoxLayout(activityPane);
+    activityLayout->setContentsMargins(0, 12, 0, 0);
+    peak = ui::label("", "color:#f1c77e;font-weight:bold");
+    activityLayout->addWidget(peak);
+    activityLayout->addWidget(ui::label("Tüm sistemler · Bir saate çift tıklayarak o saatin bulgularına geç.", "color:#b4bece"));
+    auto *hourTable = new QTableView;
+    hourTable->setModel(&activity);
+    hourTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    hourTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    hourTable->setShowGrid(false);
+    hourTable->setAlternatingRowColors(true);
+    hourTable->verticalHeader()->hide();
+    hourTable->verticalHeader()->setDefaultSectionSize(42);
+    hourTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    hourTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    activityLayout->addWidget(hourTable, 1);
+    views->addTab(activityPane, "Saatlik dağılım");
+    col->addWidget(views, 1);
+    connect(hourTable, &QTableView::activated, this, [this](const QModelIndex &index) {
+      selectHour(index.row());
+    });
+    connect(views, &QTabWidget::currentChanged, this, [this] {
+      saveCsv->setText(showHours() ? "Saatleri CSV kaydet" : "Görünümü CSV kaydet");
+      saveCsv->setEnabled(!busy && canExport());
+    });
     status = ui::label("", "color:#a9b5c5");
     status->setWordWrap(true);
     col->addWidget(status);
@@ -381,11 +440,12 @@ public:
     });
     connect(analyze, &QPushButton::clicked, this, [this] { load(source); });
     connect(saveCsv, &QPushButton::clicked, this, [this] {
-      const auto data = findings.csv();
+      const auto data = showHours() ? activity.csv() : findings.csv();
+      const auto input = source;
       const auto path = QFileDialog::getSaveFileName(
-          this, "Görünen satırları kaydet", "bulgular.csv", "CSV (*.csv)");
+          this, "Görünen satırları kaydet", showHours() ? "saatler.csv" : "bulgular.csv", "CSV (*.csv)");
       if (!path.isEmpty())
-        status->setText(QFileInfo(path) != QFileInfo(source) &&
+        status->setText(QFileInfo(path) != QFileInfo(input) && QFileInfo(path) != QFileInfo(source) &&
                                 ui::write(path, data)
                             ? "CSV kaydedildi."
                             : "Farklı ve yazılabilir bir dosya seçin.");
@@ -424,6 +484,22 @@ public:
       std::cerr << "test failed at " << __LINE__ << "\n";
       return false;
     }
+    views->setCurrentIndex(1);
+    if (!activity.csv().contains("10:00:00Z,6,1,4,1,80.0") || !saveCsv->isEnabled())
+      return false;
+    const auto shot = qEnvironmentVariable("AGKOR_ACTIVITY_SCREENSHOT");
+    if (!shot.isEmpty() && !grab().save(shot))
+      return false;
+    selectHour(0);
+    if (showHours() || hour.currentIndex() != 1 || findings.rowCount() != 3)
+      return false;
+    Activity single;
+    single.resetHours({{"2026-01-01T11:00:00Z", QJsonObject{{"group_change", 1}}}});
+    if (!single.csv().contains(",1,0,0,1,\r\n"))
+      return false;
+    kind.setCurrentIndex(kind.findData("three"));
+    if (findings.rowCount() != 0)
+      return false;
     kind.setCurrentIndex(kind.findData("linked"));
     if (findings.rowCount() != 2 || !findings.csv().contains(",4,1\r\n") ||
         !findings.csv().contains(",5,1\r\n"))
@@ -498,9 +574,9 @@ public:
 int main(int argc, char **argv) {
   QApplication app(argc, argv);
   app.setDesktopFileName("agkor-desktop");
-  app.setApplicationVersion("1.2.0");
+  app.setApplicationVersion("1.3.0");
   if (app.arguments().contains("--version")) {
-    std::cout << "AĞKOR 1.2.0\n";
+    std::cout << "AĞKOR 1.3.0\n";
     return 0;
   }
   ui::theme(app);

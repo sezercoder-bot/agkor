@@ -42,3 +42,13 @@ cargo run --locked -- events.jsonl 3 5 > rust-result.json
 python3 agkor.py > python-result.json
 python3 -c 'import json; assert json.load(open("rust-result.json")) == json.load(open("python-result.json"))'
 ~~~
+
+### Saatlik olay özeti / Hourly event counts
+
+~~~sh
+cargo run --locked -- --hourly - 3 5 < events.jsonl
+~~~
+
+Standart girdiyi okumak için dosya adı yerine eksi işareti kullan. UTC saatlerine göre gruplanan faaliyetler makine ve kullanıcı adlarını içermez.
+
+The optional hourly_utc object groups all events by UTC hour, even when the source offsets differ. Hours without records are omitted. Only aggregated event counts appear in the buckets.

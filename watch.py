@@ -5,18 +5,7 @@ import sys
 import time
 from pathlib import Path
 
-from agkor import analyze
-
-LIMIT = 16 * 1024 * 1024
-
-
-def snapshot(path, threshold, minutes):
-    with path.open("rb") as stream:
-        raw = stream.read(LIMIT + 1)
-    if len(raw) > LIMIT:
-        raise ValueError("Export exceeds 16 MiB")
-    rows = raw.decode("utf-8-sig").splitlines()
-    return analyze(rows, threshold, minutes)
+from agkor import signature as file_signature, snapshot
 
 
 def changes(previous, current):
@@ -38,7 +27,7 @@ def watch(path, threshold, minutes, interval, once):
             info = path.stat()
             if not path.is_file():
                 raise ValueError("Expected a regular file")
-            stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+            stamp = file_signature(info)
             if stamp != signature or last_error:
                 current = snapshot(path, threshold, minutes)
                 print(json.dumps(changes(previous, current)), flush=True)

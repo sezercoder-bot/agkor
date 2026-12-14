@@ -1,3 +1,9 @@
+# AĞKOR 1.1.0 · 2026-12-14
+
+Rust analiz motoru artık bağımsız bir kütüphane. Python izleme ve tek seferlik dosya okuma aynı kodu kullanıyor. Dosya okuma sırasında değişirse izleme sonraki turda yeniden dener. Her dışa aktarım için 16 MiB, satır başına 64 KiB ve 100.000 olay sınırı geçerli.
+
+The JSON report format is unchanged. Run `make test` for native tests, desktop checks and a Python versus Rust comparison at three thresholds. Run `make deb` to build the desktop package.
+
 # AĞKOR 1.0.0 · 2026-12-14
 
 ## İlk sürüm

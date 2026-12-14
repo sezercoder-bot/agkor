@@ -1,6 +1,6 @@
 # AĞKOR
 
-**[v1.0.0 · Debian 13 · Sürüm notları / Release notes](CHANGELOG.md)**
+**[v1.1.0 · Debian 13 · Sürüm notları / Release notes](CHANGELOG.md)**
 
 **Dosyayı izle** ile JSONL güncellemelerini takip et. Filtrelenmiş listeyi CSV olarak kaydet. Monitor an exported file and save filtered findings to CSV.
 
@@ -25,7 +25,7 @@ Menü kısayoluyla kurmak istersen aşağıdaki komutları depo kökünde çalı
 
 ~~~sh
 make deb
-sudo apt install ./dist/agkor-desktop_1.0.0_$(dpkg --print-architecture).deb
+sudo apt install ./dist/agkor-desktop_1.1.0_$(dpkg --print-architecture).deb
 ~~~
 
 ## Komut satırı / CLI
@@ -92,3 +92,9 @@ python3 -m unittest test_watch
 Kendi yerel JSONL çıktını üç saniye arayla denetle. İlk satırda mevcut bulgular, sonraki değişikliklerde eklenen ve kaybolan bulgular görünür. Çıkış için Ctrl+C kullan.
 
 This CLI polls a regular local export up to 16 MiB. It reads the full file after metadata changes, preserves the last valid snapshot through parse errors and retries. Publish complete snapshots by atomic replacement. Changes between polls can be missed. Identity includes line number, UTC time, platform and reason, so reordering can produce removals and additions. It does not collect operating system logs.
+
+## Girdi sınırları / Input limits
+
+Dosya başına en fazla 16 MiB ve 100.000 olay, satır sonu dahil satır başına 64 KiB kabul edilir. Büyük dosyaları bölerken oturumun farklı parçalara dağılabileceğini unutma. Analiz penceresi her dosyada yeniden başlar.
+
+The Rust CLI delegates to `agkor::analyze` in `src/lib.rs`. It bounds line reads before parsing and sorts valid records by timestamp and original line. Python file analysis and the watcher share `snapshot`. The watcher checks file metadata before and after reading and retries after a failed read. This check cannot guarantee atomicity. Prefer publishing a complete file by atomic replacement.

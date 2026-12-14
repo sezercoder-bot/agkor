@@ -171,6 +171,10 @@ class Window : public QWidget {
       fail("Analiz başarısız. " + err.left(95));
       return;
     }
+    if (signature(source) != observed) {
+      fail("Dosya analiz sırasında değişti. Analizi yenileyin.");
+      return;
+    }
     report = obj;
     for (const auto &bucket : obj.value("hourly_utc").toObject().keys()) {
       auto prefix = bucket.left(13);
@@ -237,7 +241,7 @@ public:
     auto col = new QVBoxLayout(this);
     col->setContentsMargins(28, 25, 28, 22);
     col->setSpacing(18);
-    auto top = ui::header("AĞKOR", "Olay inceleme · 1.0", "A");
+    auto top = ui::header("AĞKOR", "Olay inceleme · 1.1", "A");
     demo = ui::button("Örnek");
     open = ui::button("Dosya aç");
     save = ui::button("JSON kaydet", true);
@@ -463,9 +467,9 @@ public:
 int main(int argc, char **argv) {
   QApplication app(argc, argv);
   app.setDesktopFileName("agkor-desktop");
-  app.setApplicationVersion("1.0.0");
+  app.setApplicationVersion("1.1.0");
   if (app.arguments().contains("--version")) {
-    std::cout << "AĞKOR 1.0.0\n";
+    std::cout << "AĞKOR 1.1.0\n";
     return 0;
   }
   ui::theme(app);

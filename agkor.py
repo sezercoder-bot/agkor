@@ -1,6 +1,8 @@
 """Offline review of normalized Linux and Windows sign-in events."""
 import argparse
 import json
+import os
+import stat
 from collections import Counter, defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -11,11 +13,54 @@ EVENTS = {
 }
 
 
+MAX_BYTES = 16 * 1024 * 1024
+MAX_LINE = 64 * 1024
+MAX_EVENTS = 100_000
+
+
+def signature(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def bounded_lines(stream):
+    total = 0
+    for number in range(1, MAX_BYTES + 2):
+        raw = stream.readline(MAX_LINE + 1)
+        if not raw:
+            break
+        total += len(raw)
+        if total > MAX_BYTES:
+            raise ValueError("Export exceeds 16 MiB")
+        if len(raw) > MAX_LINE:
+            raise ValueError(f"Line {number} exceeds 64 KiB")
+        try:
+            yield raw.decode("utf-8-sig" if number == 1 else "utf-8")
+        except UnicodeDecodeError:
+            raise ValueError(f"Invalid UTF-8 on line {number}") from None
+
+
+def snapshot(path, threshold, minutes):
+    with open(path, "rb", opener=lambda name, flags: os.open(
+            name, flags | getattr(os, "O_NONBLOCK", 0))) as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("Expected a regular file")
+        before = signature(info)
+        report = analyze(bounded_lines(stream), threshold, minutes)
+        if signature(os.fstat(stream.fileno())) != before or signature(path.stat()) != before:
+            raise ValueError("Export changed during analysis")
+        return report
+
+
 def analyze(lines, threshold, minutes):
+    if threshold < 1 or not 1 <= minutes <= 1440:
+        raise ValueError("Use 1–1440 minutes and a positive threshold")
     records = []
     for number, line in enumerate(lines, 1):
         if not line.strip():
             continue
+        if len(records) == MAX_EVENTS:
+            raise ValueError("Export exceeds 100000 events")
         try:
             row = json.loads(line)
             kind = EVENTS[row["platform"]][str(row["event"])]
@@ -25,9 +70,10 @@ def analyze(lines, threshold, minutes):
             key = (row["platform"], row["host"], row["account"])
             if not all(isinstance(value, str) and value.strip() for value in key):
                 raise ValueError
-        except (ValueError, KeyError, AttributeError, TypeError) as error:
+            stamp = stamp.astimezone(timezone.utc)
+        except (ValueError, KeyError, AttributeError, TypeError, OverflowError, RecursionError) as error:
             raise ValueError(f"Invalid event on line {number}") from error
-        records.append((stamp.astimezone(timezone.utc), number, key, kind))
+        records.append((stamp, number, key, kind))
 
     totals = Counter()
     history = defaultdict(deque)
@@ -64,8 +110,7 @@ def main():
     if not 1 <= args.minutes <= 1440 or args.threshold < 1:
         parser.error("Use 1–1440 minutes and a positive threshold")
     try:
-        with args.file.open(encoding="utf-8-sig") as source:
-            print(json.dumps(analyze(source, args.threshold, args.minutes), indent=2))
+        print(json.dumps(snapshot(args.file, args.threshold, args.minutes), indent=2))
     except (ValueError, OSError) as error:
         parser.error(str(error))
 

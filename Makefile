@@ -4,7 +4,7 @@ all: build/agkor-desktop build/agkor build/events.jsonl
 build/agkor-desktop: desktop/main.cpp desktop/ui.h
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -std=c++17 -fPIC $< -o $@ $(shell pkg-config --cflags --libs Qt6Widgets)
-build/agkor: src/main.rs Cargo.toml Cargo.lock
+build/agkor: src/main.rs src/lib.rs Cargo.toml Cargo.lock
 	mkdir -p build
 	cargo build --release --locked
 	cp target/release/agkor $@

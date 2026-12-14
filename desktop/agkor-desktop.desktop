@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=AĞKOR
+Comment=Review local sign-in event exports
+Exec=agkor-desktop
+Icon=agkor-desktop
+Terminal=false
+Categories=Utility;

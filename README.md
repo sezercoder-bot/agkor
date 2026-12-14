@@ -2,6 +2,30 @@
 
 [MIT License](LICENSE) · Türkçe / English
 
+## Masaüstü / Qt 6 desktop
+
+Örnek dosya açılışta yüklenir. Giriş eşiği veya süreyi değiştirip **Analiz et** düğmesine bas. Listeyi UTC saati, işletim sistemi ve bulgu türüne göre süz. **JSON kaydet** görünüm filtrelerinden bağımsız olarak tüm bulguları, saatlik özeti ve analiz ayarlarını yazar. Adlar ve kaynak dosya yolu rapora eklenmez.
+
+The Turkish desktop runs the Rust engine locally on normalized JSONL (up to 16 MiB, 30-second analysis timeout). Use RFC 3339 timestamps with seconds and an offset. It opens the sample on startup. Use Ctrl+O to load a file and Ctrl+S to save the full report. Filters affect only the table. Keep the engine, sample and desktop executable together. Cargo fetches locked dependencies on the first build.
+
+### Debian 13 · Derleme ve kurulum / Build and install
+
+~~~sh
+sudo apt install build-essential pkg-config qt6-base-dev python3 cargo rustc
+make
+make test
+build/agkor-desktop
+~~~
+
+Menü kısayoluyla kurmak istersen aşağıdaki komutları depo kökünde çalıştır. / Optional native package with an application menu entry, built from the repository root.
+
+~~~sh
+make deb
+sudo apt install ./dist/agkor-desktop_0.1.0_$(dpkg --print-architecture).deb
+~~~
+
+## Komut satırı / CLI
+
 Windows ve Linux oturum açma olaylarını çevrimdışı incele. Python 3.10+ ve standart kütüphane yeterli.
 
 Review exported Windows and Linux sign-in events offline with Python 3.10+.

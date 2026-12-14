@@ -2,7 +2,7 @@
 # Run via make deb on Debian 13 after building native binaries.
 set -euo pipefail
 pkg=agkor-desktop
-version=1.1.0
+version=1.2.0
 arch=$(dpkg --print-architecture)
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT

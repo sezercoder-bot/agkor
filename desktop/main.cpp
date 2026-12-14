@@ -6,6 +6,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHeaderView>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -20,6 +21,7 @@
 
 class Findings : public QAbstractTableModel {
   QJsonArray rows;
+  QHash<int, int> links;
 
 public:
   static QString reason(const QString &code) {
@@ -32,7 +34,7 @@ public:
     return code;
   }
   QByteArray csv() const {
-    QByteArray bytes = "utc,platform,reason,source_line\r\n";
+    QByteArray bytes = "utc,platform,reason,source_line,chain\r\n";
     for (auto value : rows) {
       auto row = value.toObject();
       // Only normalized timestamps, enum names and line numbers from the Rust
@@ -40,29 +42,44 @@ public:
       bytes += row["time"].toString().toUtf8() + "," +
                row["platform"].toString().toUtf8() + "," +
                row["reason"].toString().toUtf8() + "," +
-               QByteArray::number(row["line"].toInt()) + "\r\n";
+               QByteArray::number(row["line"].toInt()) + ",";
+      const int chain = links.value(row["line"].toInt());
+      if (chain)
+        bytes += QByteArray::number(chain);
+      bytes += "\r\n";
     }
     return bytes;
   }
-  void refresh(QJsonArray a, QString platform, QString code, QString hour) {
+  void refresh(QJsonArray a, QJsonArray chains, QString platform, QString code, QString hour) {
     beginResetModel();
     rows = {};
+    links.clear();
+    int number = 0;
+    for (const auto &chain : chains) {
+      ++number;
+      for (const auto field : {"failure_line", "success_line", "group_line"}) {
+        int line = chain.toObject().value(field).toInt();
+        if (line > 0)
+          links.insert(line, number);
+      }
+    }
     for (auto row : a) {
       auto r = row.toObject();
       if ((platform.isEmpty() || r["platform"].toString() == platform) &&
-          (code.isEmpty() || r["reason"].toString() == code) &&
+          (code.isEmpty() || r["reason"].toString() == code ||
+           (code == "linked" && links.contains(r["line"].toInt()))) &&
           (hour.isEmpty() || r["time"].toString().startsWith(hour)))
         rows.append(row);
     }
     endResetModel();
   }
   int rowCount(const QModelIndex & = {}) const override { return rows.size(); }
-  int columnCount(const QModelIndex & = {}) const override { return 4; }
+  int columnCount(const QModelIndex & = {}) const override { return 5; }
   QVariant headerData(int section, Qt::Orientation direction,
                       int role) const override {
     if (direction != Qt::Horizontal || role != Qt::DisplayRole)
       return {};
-    return QStringList{"Zaman · UTC", "Sistem", "Bulgu", "Satır"}.value(
+    return QStringList{"Zaman · UTC", "Sistem", "Bulgu", "Satır", "Zincir"}.value(
         section);
   }
   QVariant data(const QModelIndex &idx, int role) const override {
@@ -83,6 +100,10 @@ public:
       return r["platform"].toString() == "windows" ? "Windows" : "Linux";
     case 2:
       return reason(code);
+    case 4: {
+      int link = links.value(r["line"].toInt());
+      return link ? QString("#%1").arg(link) : QString("—");
+    }
     default:
       return r["line"].toInt();
     }
@@ -129,10 +150,12 @@ class Window : public QWidget {
   }
   void filter() {
     findings.refresh(
-        report.value("alerts").toArray(), platform.currentData().toString(),
+        report.value("alerts").toArray(), report.value("chains").toArray(),
+        platform.currentData().toString(),
         kind.currentData().toString(), hour.currentData().toString());
     saveCsv->setEnabled(!busy && findings.rowCount() > 0);
-    matched->setText(QString("%1 bulgu").arg(findings.rowCount()));
+    matched->setText(QString("%1 bulgu · toplam %2 zincir").arg(findings.rowCount())
+                         .arg(report.value("chains").toArray().size()));
   }
   void toggle(bool working) {
     busy = working;
@@ -167,7 +190,7 @@ class Window : public QWidget {
     const auto err = QString::fromUtf8(engine.readAllStandardError()).trimmed();
     auto obj = QJsonDocument::fromJson(engine.readAllStandardOutput()).object();
     if (engine.exitStatus() != QProcess::NormalExit || engine.exitCode() != 0 ||
-        !obj["alerts"].isArray()) {
+        !obj["alerts"].isArray() || !obj["chains"].isArray()) {
       fail("Analiz başarısız. " + err.left(95));
       return;
     }
@@ -221,7 +244,7 @@ class Window : public QWidget {
     toggle(true);
     status->setText("Yerel analiz sürüyor…");
     engine.start(binary(),
-                 {"--hourly", source, QString::number(threshold.value()),
+                 {"--hourly", "--chains", source, QString::number(threshold.value()),
                   QString::number(minutes.value())});
     limit.start(30000);
   }
@@ -241,7 +264,7 @@ public:
     auto col = new QVBoxLayout(this);
     col->setContentsMargins(28, 25, 28, 22);
     col->setSpacing(18);
-    auto top = ui::header("AĞKOR", "Olay inceleme · 1.1", "A");
+    auto top = ui::header("AĞKOR", "Olay inceleme · 1.2", "A");
     demo = ui::button("Örnek");
     open = ui::button("Dosya aç");
     save = ui::button("JSON kaydet", true);
@@ -314,6 +337,8 @@ public:
     for (auto code :
          {"repeated_failures", "success_after_failures", "group_change"})
       kind.addItem(Findings::reason(code), code);
+    kind.addItem("Zincire bağlı", "linked");
+    kind.setToolTip("Zincirler aynı makine ve hesapta ilişkili uyarıları gösterir.");
     for (auto box : {&hour, &platform, &kind}) {
       line->addWidget(box);
       connect(box, &QComboBox::currentIndexChanged, this, [this] { filter(); });
@@ -332,6 +357,7 @@ public:
     table->setColumnWidth(0, 220);
     table->setColumnWidth(1, 150);
     table->setColumnWidth(3, 90);
+    table->setColumnWidth(4, 90);
     col->addWidget(table, 1);
     status = ui::label("", "color:#a9b5c5");
     status->setWordWrap(true);
@@ -398,6 +424,11 @@ public:
       std::cerr << "test failed at " << __LINE__ << "\n";
       return false;
     }
+    kind.setCurrentIndex(kind.findData("linked"));
+    if (findings.rowCount() != 2 || !findings.csv().contains(",4,1\r\n") ||
+        !findings.csv().contains(",5,1\r\n"))
+      return false;
+    kind.setCurrentIndex(0);
     if (hour.count() != 2)
       return false;
     hour.setCurrentIndex(1);
@@ -467,9 +498,9 @@ public:
 int main(int argc, char **argv) {
   QApplication app(argc, argv);
   app.setDesktopFileName("agkor-desktop");
-  app.setApplicationVersion("1.1.0");
+  app.setApplicationVersion("1.2.0");
   if (app.arguments().contains("--version")) {
-    std::cout << "AĞKOR 1.1.0\n";
+    std::cout << "AĞKOR 1.2.0\n";
     return 0;
   }
   ui::theme(app);

@@ -86,6 +86,18 @@ pub fn analyze(
     minutes: i64,
     hourly: bool,
 ) -> Result<Value, String> {
+    analyze_with_chains(source, threshold, minutes, hourly, false)
+}
+
+/// Link alert lines without emitting host or account identifiers.
+/// Each stage must follow the previous one within the configured window.
+pub fn analyze_with_chains(
+    source: impl BufRead,
+    threshold: usize,
+    minutes: i64,
+    hourly: bool,
+    link: bool,
+) -> Result<Value, String> {
     if threshold == 0 || !(1..=1440).contains(&minutes) {
         return Err("Expected threshold >= 1 and minutes in 1..1440".into());
     }
@@ -93,6 +105,9 @@ pub fn analyze(
     let mut records = read_events(source)?;
     records.sort_unstable_by_key(|e| (e.time, e.line));
     let mut history = HashMap::new();
+    let mut crossings = HashMap::new();
+    let mut pending = HashMap::new();
+    let mut chains: Vec<Value> = Vec::new();
     let mut counts = HashMap::new();
     let mut alerts = Vec::new();
     let mut hours = std::collections::BTreeMap::<String, HashMap<&str, usize>>::new();
@@ -115,23 +130,49 @@ pub fn analyze(
                 if failures.len() != threshold {
                     continue;
                 }
+                if link {
+                    crossings.insert(&e.key, (e.time, e.line));
+                }
                 "repeated_failures"
             }
             "success" => {
                 let recent = failures.len();
                 failures.clear();
+                pending.remove(&e.key);
+                let crossing = crossings.remove(&e.key);
                 if recent < threshold {
                     continue;
                 }
+                if let Some((time, failure)) = crossing {
+                    if e.time - time <= window {
+                        pending.insert(&e.key, (e.time, chains.len()));
+                        chains.push(json!({
+                            "failure_line": failure,
+                            "success_line": e.line,
+                            "group_line": null
+                        }));
+                    }
+                }
                 "success_after_failures"
             }
-            _ => "group_change",
+            _ => {
+                if let Some((time, index)) = pending.remove(&e.key) {
+                    if e.time - time <= window {
+                        chains[index]["group_line"] = json!(e.line);
+                    }
+                }
+                "group_change"
+            }
         };
         alerts.push(json!({"time":e.time.to_rfc3339_opts(SecondsFormat::AutoSi,false),"line":e.line,"platform":e.key[0],"reason":reason}));
     }
     let mut report = json!({"events":records.len(),"counts":counts,"alerts":alerts});
     if hourly {
         report["hourly_utc"] = json!(hours);
+    }
+    if link {
+        report["chains"] = Value::Array(chains);
+        report["parameters"] = json!({"threshold": threshold, "minutes": minutes});
     }
     Ok(report)
 }
@@ -195,5 +236,24 @@ mod tests {
         assert!(analyze(input.as_slice(), 1, 5, false).unwrap_err().contains("UTF-8"));
         let input = vec![b'\n'; 1024];
         assert_eq!(analyze(input.as_slice(), 1, 5, false).unwrap()["events"], 0);
+    }
+
+    #[test]
+    fn chains_respect_identity_and_first_group_only() {
+        let mut raw = include_str!("../events.jsonl").to_string();
+        let report = analyze_with_chains(raw.as_bytes(), 3, 5, true, true).unwrap();
+        assert_eq!(report["chains"], json!([{
+            "failure_line": 4, "success_line": 5, "group_line": null
+        }]));
+        for minute in [9, 10] {
+            raw.push_str(&format!("{}\n", json!({
+                "time":format!("2026-01-01T10:{minute:02}:00Z"), "account":"demo",
+                "host":"lab","platform":"windows","event":4732
+            })));
+        }
+        let report = analyze_with_chains(raw.as_bytes(), 3, 5, false, true).unwrap();
+        assert_eq!(report["chains"][0]["group_line"], 7);
+        assert!(!report.to_string().contains("demo"));
+        assert!(analyze(raw.as_bytes(), 3, 5, true).unwrap().get("chains").is_none());
     }
 }

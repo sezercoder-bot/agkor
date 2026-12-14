@@ -1,6 +1,6 @@
 # AĞKOR
 
-**[v1.1.0 · Debian 13 · Sürüm notları / Release notes](CHANGELOG.md)**
+**[v1.2.0 · Debian 13 · Sürüm notları / Release notes](CHANGELOG.md)**
 
 **Dosyayı izle** ile JSONL güncellemelerini takip et. Filtrelenmiş listeyi CSV olarak kaydet. Monitor an exported file and save filtered findings to CSV.
 
@@ -25,7 +25,7 @@ Menü kısayoluyla kurmak istersen aşağıdaki komutları depo kökünde çalı
 
 ~~~sh
 make deb
-sudo apt install ./dist/agkor-desktop_1.1.0_$(dpkg --print-architecture).deb
+sudo apt install ./dist/agkor-desktop_1.2.0_$(dpkg --print-architecture).deb
 ~~~
 
 ## Komut satırı / CLI
@@ -98,3 +98,14 @@ This CLI polls a regular local export up to 16 MiB. It reads the full file after
 Dosya başına en fazla 16 MiB ve 100.000 olay, satır sonu dahil satır başına 64 KiB kabul edilir. Büyük dosyaları bölerken oturumun farklı parçalara dağılabileceğini unutma. Analiz penceresi her dosyada yeniden başlar.
 
 The Rust CLI delegates to `agkor::analyze` in `src/lib.rs`. It bounds line reads before parsing and sorts valid records by timestamp and original line. Python file analysis and the watcher share `snapshot`. The watcher checks file metadata before and after reading and retries after a failed read. This check cannot guarantee atomicity. Prefer publishing a complete file by atomic replacement.
+
+## Olay zincirleri / Alert chains
+
+~~~sh
+cargo run --locked -- --hourly --chains events.jsonl 3 5
+python3 agkor.py events.jsonl --chains
+~~~
+
+Örnekte 4. ve 5. satırlar ilk zincire bağlanır. 6. satır farklı bir sisteme ait olduğu için zincir dışında kalır. Masaüstündeki **Zincire bağlı** filtresi ilişkili uyarıları gösterir. CSV son sütununda rapora özgü zincir numarası bulunur.
+
+With `--chains`, the latest threshold crossing can link to the next qualifying success for the same platform, host and account. The first group change after that success can join the chain. Each step has an inclusive time window. A new success resets the pending group link. Source line numbers survive UTC sorting. The JSON `chains` list contains failure, success and optional group line references. Chains identify events to review and cannot establish causation. The default CLI output remains compatible.

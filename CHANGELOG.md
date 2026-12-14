@@ -1,3 +1,9 @@
+# AĞKOR 1.2.0 · 2026-12-14
+
+**Zincire bağlı** filtresi aynı sistem, makine ve hesap için eşik uyarısını izleyen başarılı girişi gösterir. Süre içindeki ilk grup değişikliği varsa zincire katılır. Her rapor kendi numaralarını kullanır. Zincirler birer inceleme ipucudur.
+
+The Rust and Python CLIs support `--chains`. Default CLI fields stay unchanged. The desktop enables linking by default. JSON includes line references and parameters. CSV adds a final `chain` column. Update consumers that expect exactly four columns. Run `make test deb` to check and package.
+
 # AĞKOR 1.1.0 · 2026-12-14
 
 Rust analiz motoru artık bağımsız bir kütüphane. Python izleme ve tek seferlik dosya okuma aynı kodu kullanıyor. Dosya okuma sırasında değişirse izleme sonraki turda yeniden dener. Her dışa aktarım için 16 MiB, satır başına 64 KiB ve 100.000 olay sınırı geçerli.

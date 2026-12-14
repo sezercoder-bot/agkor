@@ -39,20 +39,20 @@ def bounded_lines(stream):
             raise ValueError(f"Invalid UTF-8 on line {number}") from None
 
 
-def snapshot(path, threshold, minutes):
+def snapshot(path, threshold, minutes, *, chains=False):
     with open(path, "rb", opener=lambda name, flags: os.open(
             name, flags | getattr(os, "O_NONBLOCK", 0))) as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode):
             raise ValueError("Expected a regular file")
         before = signature(info)
-        report = analyze(bounded_lines(stream), threshold, minutes)
+        report = analyze(bounded_lines(stream), threshold, minutes, chains)
         if signature(os.fstat(stream.fileno())) != before or signature(path.stat()) != before:
             raise ValueError("Export changed during analysis")
         return report
 
 
-def analyze(lines, threshold, minutes):
+def analyze(lines, threshold, minutes, chains=False):
     if threshold < 1 or not 1 <= minutes <= 1440:
         raise ValueError("Use 1–1440 minutes and a positive threshold")
     records = []
@@ -78,27 +78,42 @@ def analyze(lines, threshold, minutes):
     totals = Counter()
     history = defaultdict(deque)
     alerts = []
+    crossings, pending, linked = {}, {}, []
+    window = timedelta(minutes=minutes)
     for stamp, number, key, kind in sorted(records):
         totals[kind] += 1
         failures = history[key]
-        while failures and stamp - failures[0] > timedelta(minutes=minutes):
+        while failures and stamp - failures[0] > window:
             failures.popleft()
         if kind == "failure":
             failures.append(stamp)
             if len(failures) != threshold:
                 continue
+            if chains:
+                crossings[key] = (stamp, number)
             reason = "repeated_failures"
         elif kind == "success":
             recent = len(failures)
             failures.clear()
+            pending.pop(key, None)
+            crossing = crossings.pop(key, None)
             if recent < threshold:
                 continue
+            if crossing and stamp - crossing[0] <= window:
+                pending[key] = (stamp, len(linked))
+                linked.append({"failure_line": crossing[1], "success_line": number, "group_line": None})
             reason = "success_after_failures"
         else:
+            login = pending.pop(key, None)
+            if login and stamp - login[0] <= window:
+                linked[login[1]]["group_line"] = number
             reason = "group_change"
         alerts.append({"time": stamp.isoformat(), "line": number, "platform": key[0],
                        "reason": reason})
-    return {"events": len(records), "counts": dict(totals), "alerts": alerts}
+    result = {"events": len(records), "counts": dict(totals), "alerts": alerts}
+    if chains:
+        result.update(chains=linked, parameters={"minutes": minutes, "threshold": threshold})
+    return result
 
 
 def main():
@@ -106,11 +121,12 @@ def main():
     parser.add_argument("file", type=Path, nargs="?", default=Path(__file__).with_name("events.jsonl"))
     parser.add_argument("--threshold", type=int, default=3)
     parser.add_argument("--minutes", type=int, default=5)
+    parser.add_argument("--chains", action="store_true", help="Link related alert lines")
     args = parser.parse_args()
     if not 1 <= args.minutes <= 1440 or args.threshold < 1:
         parser.error("Use 1–1440 minutes and a positive threshold")
     try:
-        print(json.dumps(snapshot(args.file, args.threshold, args.minutes), indent=2))
+        print(json.dumps(snapshot(args.file, args.threshold, args.minutes, chains=args.chains), indent=2))
     except (ValueError, OSError) as error:
         parser.error(str(error))
 

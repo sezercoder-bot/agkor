@@ -1,5 +1,6 @@
 #include "ui.h"
 #include "activity.h"
+#include "chains.h"
 #include <QTabWidget>
 #include <QSet>
 #include <QCheckBox>
@@ -69,10 +70,12 @@ public:
           links.insert(line, number);
       }
     }
+    const int selected = code.startsWith('#') ? code.mid(1).toInt() : 0;
     for (auto row : a) {
       auto r = row.toObject();
       if ((platform.isEmpty() || r["platform"].toString() == platform) &&
           (code.isEmpty() || r["reason"].toString() == code ||
+           (selected > 0 && links.value(r["line"].toInt()) == selected) ||
            (code == "linked" && links.contains(r["line"].toInt())) ||
            (code == "three" && linkedGroups.contains(links.value(r["line"].toInt())))) &&
           (hour.isEmpty() || r["time"].toString().startsWith(hour)))
@@ -124,10 +127,27 @@ class Window : public QWidget {
   QJsonObject report;
   Findings findings;
   Activity activity;
+  Chains chains;
+  QLabel *chainSummary;
+  bool showChains() const { return views->currentIndex() == 2; }
+  void selectChain(int index) {
+    if (index < 0 || index >= chains.rowCount() || busy)
+      return;
+    const auto label = QString("#%1").arg(index + 1);
+    platform.setCurrentIndex(0);
+    hour.setCurrentIndex(0);
+    if (kind.itemData(kind.count() - 1).toString().startsWith('#'))
+      kind.removeItem(kind.count() - 1);
+    kind.addItem("Zincir " + label, label);
+    kind.setCurrentIndex(kind.count() - 1);
+    views->setCurrentIndex(0);
+  }
   QTabWidget *views;
   QLabel *peak;
   bool showHours() const { return views->currentIndex() == 1; }
   bool canExport() const {
+    if (showChains())
+      return chains.rowCount() > 0;
     return showHours() ? activity.rowCount() > 0 : findings.rowCount() > 0;
   }
   void selectHour(int index) {
@@ -193,6 +213,14 @@ class Window : public QWidget {
   }
   void clearReport() {
     report = {};
+    chains.refresh(report);
+    chainSummary->setText(chains.summary());
+    // Chain IDs are local to one export. Do not carry them across watch ticks.
+    if (kind.itemData(kind.count() - 1).toString().startsWith('#')) {
+      if (kind.currentData().toString().startsWith('#'))
+        kind.setCurrentIndex(0);
+      kind.removeItem(kind.count() - 1);
+    }
     activity.resetHours({});
     peak->setText(activity.summary());
     hour.blockSignals(true);
@@ -224,6 +252,8 @@ class Window : public QWidget {
       return;
     }
     report = obj;
+    chains.refresh(report);
+    chainSummary->setText(chains.summary());
     activity.resetHours(obj.value("hourly_utc").toObject());
     peak->setText(activity.summary());
     for (const auto &bucket : obj.value("hourly_utc").toObject().keys()) {
@@ -291,7 +321,7 @@ public:
     auto col = new QVBoxLayout(this);
     col->setContentsMargins(28, 25, 28, 22);
     col->setSpacing(18);
-    auto top = ui::header("AĞKOR", "Olay inceleme · 1.3", "A");
+    auto top = ui::header("AĞKOR", "Olay inceleme · 1.4", "A");
     demo = ui::button("Örnek");
     open = ui::button("Dosya aç");
     save = ui::button("JSON kaydet", true);
@@ -410,12 +440,34 @@ public:
     hourTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     activityLayout->addWidget(hourTable, 1);
     views->addTab(activityPane, "Saatlik dağılım");
+    auto *chainPane = new QWidget;
+    auto *chainLayout = new QVBoxLayout(chainPane);
+    chainLayout->setContentsMargins(0, 12, 0, 0);
+    chainSummary = ui::label("", "color:#f1c77e;font-weight:bold");
+    chainLayout->addWidget(chainSummary);
+    chainLayout->addWidget(ui::label("Tüm zincirler   ·   Adımlar arasındaki süreler   ·   Bulguları görmek için satıra çift tıkla.", "color:#b4bece"));
+    auto *chainTable = new QTableView;
+    chainTable->setModel(&chains);
+    chainTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    chainTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    chainTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    chainTable->setShowGrid(false);
+    chainTable->setAlternatingRowColors(true);
+    chainTable->verticalHeader()->hide();
+    chainTable->verticalHeader()->setDefaultSectionSize(42);
+    chainTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    chainTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    connect(chainTable, &QTableView::activated, this, [this](const QModelIndex &index) {
+      selectChain(index.row());
+    });
+    chainLayout->addWidget(chainTable, 1);
+    views->addTab(chainPane, "Olay zincirleri");
     col->addWidget(views, 1);
     connect(hourTable, &QTableView::activated, this, [this](const QModelIndex &index) {
       selectHour(index.row());
     });
     connect(views, &QTabWidget::currentChanged, this, [this] {
-      saveCsv->setText(showHours() ? "Saatleri CSV kaydet" : "Görünümü CSV kaydet");
+      saveCsv->setText(showChains() ? "Zincirleri CSV kaydet" : showHours() ? "Saatleri CSV kaydet" : "Görünümü CSV kaydet");
       saveCsv->setEnabled(!busy && canExport());
     });
     status = ui::label("", "color:#a9b5c5");
@@ -440,10 +492,10 @@ public:
     });
     connect(analyze, &QPushButton::clicked, this, [this] { load(source); });
     connect(saveCsv, &QPushButton::clicked, this, [this] {
-      const auto data = showHours() ? activity.csv() : findings.csv();
+      const auto data = showChains() ? chains.csv() : showHours() ? activity.csv() : findings.csv();
       const auto input = source;
       const auto path = QFileDialog::getSaveFileName(
-          this, "Görünen satırları kaydet", showHours() ? "saatler.csv" : "bulgular.csv", "CSV (*.csv)");
+          this, "Görünen satırları kaydet", showChains() ? "zincirler.csv" : showHours() ? "saatler.csv" : "bulgular.csv", "CSV (*.csv)");
       if (!path.isEmpty())
         status->setText(QFileInfo(path) != QFileInfo(input) && QFileInfo(path) != QFileInfo(source) &&
                                 ui::write(path, data)
@@ -484,6 +536,14 @@ public:
       std::cerr << "test failed at " << __LINE__ << "\n";
       return false;
     }
+    views->setCurrentIndex(2);
+    if (chains.rowCount() != 1 || !chains.csv().contains(",4,5,,60000,\r\n") ||
+        !saveCsv->isEnabled() || chains.csv().contains("demo"))
+      return false;
+    selectChain(0);
+    if (views->currentIndex() != 0 || findings.rowCount() != 2 ||
+        kind.currentData().toString() != "#1")
+      return false;
     views->setCurrentIndex(1);
     if (!activity.csv().contains("10:00:00Z,6,1,4,1,80.0") || !saveCsv->isEnabled())
       return false;
@@ -566,17 +626,44 @@ public:
     if (!saveCsv->isEnabled() || platform.currentIndex() != 2 ||
         findings.rowCount() != 1)
       return false;
+    const auto across = tmp.filePath("midnight.jsonl");
+    QByteArray rows;
+    for (auto point : {"00:00:03.300", "23:59:58.100", "00:00:01.250"}) {
+      const QString time = point;
+      const int event = time.startsWith("23") ? 4625 : time.startsWith("00:00:01") ? 4624 : 4732;
+      const QString date = event == 4625 ? "2026-01-01T" : "2026-01-02T";
+      rows += QJsonDocument(QJsonObject{{"time", date + time + "Z"}, {"event", event},
+                           {"host", "lab"}, {"account", "demo"}, {"platform", "windows"}})
+                  .toJson(QJsonDocument::Compact) + "\n";
+    }
+    threshold.setValue(1);
+    if (!ui::write(across, rows))
+      return false;
+    load(across);
+    finish();
+    views->setCurrentIndex(2);
+    if (!chains.csv().contains(",2,3,1,3150,2050\r\n") ||
+        chains.data(chains.index(0, 4), Qt::DisplayRole) != "00:00:02.050")
+      return false;
+    const auto shotChains = qEnvironmentVariable("AGKOR_CHAIN_SCREENSHOT");
+    if (!shotChains.isEmpty() && !grab().save(shotChains))
+      return false;
+    selectChain(0);
+    if (findings.rowCount() != 3)
+      return false;
     load(path);
     finish();
+    if (kind.findData("#1") != -1 || chains.rowCount() != 0)
+      return false;
     return !save->isEnabled() && findings.rowCount() == 0 && !busy;
   }
 };
 int main(int argc, char **argv) {
   QApplication app(argc, argv);
   app.setDesktopFileName("agkor-desktop");
-  app.setApplicationVersion("1.3.0");
+  app.setApplicationVersion("1.4.0");
   if (app.arguments().contains("--version")) {
-    std::cout << "AĞKOR 1.3.0\n";
+    std::cout << "AĞKOR 1.4.0\n";
     return 0;
   }
   ui::theme(app);

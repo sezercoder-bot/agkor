@@ -1,3 +1,11 @@
+# AĞKOR 1.4.0 · 2026-12-19
+
+**Olay zincirleri** sekmesinde eşik uyarısından girişe, ardından varsa ilk grup değişikliğine kadar geçen süreleri incele. Bir satıra çift tıklayarak yalnızca o zincirin bulgularını gör. **Zincirleri CSV kaydet** tüm zincirleri dışa aktarır. Girdi yenilendiğinde tek zincir seçimi temizlenir.
+
+The desktop uses the Rust engine's line references. The first interval starts at the threshold alert. The second starts at the qualifying successful sign-in. Durations use millisecond precision. A missing group step leaves blank CSV fields, while a simultaneous step has a zero interval. IDs apply to one report only. The JSON format is unchanged.
+
+Open `examples/midnight.jsonl` with threshold 1 and a five-minute window. Lines 2, 3 and 1 should form one chain across midnight with intervals of 3150 and 2050 ms. Correlation is an investigation lead and does not prove intent.
+
 # AĞKOR 1.3.0 · 2026-12-14
 
 **Saatlik dağılım** sekmesinde en fazla başarısız giriş görülen saati bul. Satıra çift tıklayarak o saatin bulgularına geç. **Grup değişimli zincir** filtresi, başarısız girişler ve başarılı giriş sonrasında bir grup değişikliği de görülen zincirleri gösterir. **Saatleri CSV kaydet** ile saatlik tabloyu dışa aktar.

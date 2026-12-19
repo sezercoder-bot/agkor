@@ -1,6 +1,14 @@
 # AĞKOR
 
-**[v1.3.0 · Debian 13 · Sürüm notları / Release notes](CHANGELOG.md)**
+**[v1.4.0 · Debian 13 · Sürüm notları / Release notes](CHANGELOG.md)**
+
+## Olay zincirleri / Chain timing
+
+**Olay zincirleri** sekmesinde eşik uyarısından girişe, ardından varsa ilk grup değişikliğine kadar geçen süreleri incele. Bir satıra çift tıklayarak yalnızca o zincirin bulgularını gör. **Zincirleri CSV kaydet** tüm zincirleri dışa aktarır. Girdi yenilendiğinde tek zincir seçimi temizlenir.
+
+The desktop uses the Rust engine's line references. The first interval starts at the threshold alert. The second starts at the qualifying successful sign-in. Durations use millisecond precision. A missing group step leaves blank CSV fields, while a simultaneous step has a zero interval. IDs apply to one report only. The JSON format is unchanged.
+
+Open `examples/midnight.jsonl` with threshold 1 and a five-minute window. Lines 2, 3 and 1 should form one chain across midnight with intervals of 3150 and 2050 ms. Correlation is an investigation lead and does not prove intent.
 
 **Dosyayı izle** ile JSONL güncellemelerini takip et. Filtrelenmiş listeyi CSV olarak kaydet. Monitor an exported file and save filtered findings to CSV.
 
@@ -25,7 +33,7 @@ Menü kısayoluyla kurmak istersen aşağıdaki komutları depo kökünde çalı
 
 ~~~sh
 make deb
-sudo apt install ./dist/agkor-desktop_1.3.0_$(dpkg --print-architecture).deb
+sudo apt install ./dist/agkor-desktop_1.4.0_$(dpkg --print-architecture).deb
 ~~~
 
 ## Komut satırı / CLI

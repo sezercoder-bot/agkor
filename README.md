@@ -1,6 +1,14 @@
 # AĞKOR
 
-**[v1.4.0 · Debian 13 · Sürüm notları / Release notes](CHANGELOG.md)**
+**[v1.5.0 · Debian 13 · Sürüm notları / Release notes](CHANGELOG.md)**
+
+## TCF’de aç / Open in TCF
+
+Bir analiz tamamlanınca **TCF’de aç** düğmesiyle raporu ayrı bir TCF penceresine aktar. Tablodaki filtrelerden bağımsız olarak **JSON kaydet** ile aynı içerik gönderilir. İzleme açıkken yalnızca düğmeye bastığın andaki sonuçlar aktarılır. AĞKOR’u kapatsan da TCF açık kalır.
+
+Aktarım için Linux ve kurulu TCF 1.5 veya üzeri gerekir. TCF yoksa AĞKOR tek başına çalışır. Rapor 1 MiB’ı aşarsa daha küçük bir olay dosyası seç.
+
+The desktop checks the installed TCF version and passes a single local snapshot using Linux memfd and standard input. No temporary report path, shell or network service is involved. The report includes alert times, platforms, line numbers, chain links, analysis settings and hourly counts. Account names, host names, the input path and raw JSONL stay out of the transfer. Review the report before sharing it.
 
 ## Olay zincirleri / Chain timing
 
@@ -33,7 +41,7 @@ Menü kısayoluyla kurmak istersen aşağıdaki komutları depo kökünde çalı
 
 ~~~sh
 make deb
-sudo apt install ./dist/agkor-desktop_1.4.0_$(dpkg --print-architecture).deb
+sudo apt install ./dist/agkor-desktop_1.5.0_$(dpkg --print-architecture).deb
 ~~~
 
 ## Komut satırı / CLI

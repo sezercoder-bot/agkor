@@ -1,6 +1,8 @@
 #include "ui.h"
 #include "activity.h"
 #include "chains.h"
+#include "handoff.h"
+#include <QThread>
 #include <QTabWidget>
 #include <QSet>
 #include <QCheckBox>
@@ -164,7 +166,11 @@ class Window : public QWidget {
   QLabel *fileLabel, *status, *matched;
   QLabel *values[4];
   QPushButton *save, *analyze, *open, *demo;
-  QPushButton *saveCsv;
+  QPushButton *saveCsv, *transfer;
+  bool checking = false;
+  void updateTransfer() {
+    transfer->setEnabled(!busy && !checking && !report.isEmpty());
+  }
   QCheckBox follow{"Dosyayı izle"};
   QTimer poll;
   QString selectedHour;
@@ -202,6 +208,7 @@ class Window : public QWidget {
   }
   void toggle(bool working) {
     busy = working;
+    updateTransfer();
     for (auto b : {open, demo, analyze})
       b->setEnabled(!working);
     saveCsv->setEnabled(!working && canExport());
@@ -213,6 +220,7 @@ class Window : public QWidget {
   }
   void clearReport() {
     report = {};
+    updateTransfer();
     chains.refresh(report);
     chainSummary->setText(chains.summary());
     // Chain IDs are local to one export. Do not carry them across watch ticks.
@@ -305,13 +313,56 @@ class Window : public QWidget {
                   QString::number(minutes.value())});
     limit.start(30000);
   }
-  bool exportTo(const QString &name) {
-    if (report.isEmpty() || QFileInfo(name) == QFileInfo(source))
-      return false;
+  QByteArray snapshot() const {
     QJsonObject result = report;
     result["parameters"] = QJsonObject{{"minutes", minutes.value()},
                                        {"threshold", threshold.value()}};
-    return ui::write(name, QJsonDocument(result).toJson());
+    return QJsonDocument(result).toJson();
+  }
+  bool exportTo(const QString &name) {
+    return !report.isEmpty() && QFileInfo(name) != QFileInfo(source)
+           && ui::write(name, snapshot());
+  }
+  void openTcf() {
+    if (busy || checking || report.isEmpty())
+      return;
+    const auto data = snapshot();
+    if (data.size() > handoff::limit) {
+      status->setText("Rapor 1 MiB sınırını aşıyor. Daha küçük bir olay dosyası seçin.");
+      return;
+    }
+    const QString program = "/usr/lib/tulpar-desktop/tulpar-desktop";
+    if (!QFileInfo(program).isExecutable()) {
+      status->setText("TCF 1.5 veya üzerini kurun. JSON kaydet seçeneği de kullanılabilir.");
+      return;
+    }
+    checking = true;
+    updateTransfer();
+    auto *probe = new QProcess(this);
+    auto finish = [this, probe](const QString &message) {
+      probe->deleteLater();
+      checking = false;
+      updateTransfer();
+      if (!busy)
+        status->setText(message);
+    };
+    connect(probe, &QProcess::errorOccurred, this, [finish](QProcess::ProcessError e) {
+      if (e == QProcess::FailedToStart)
+        finish("TCF başlatılamadı. Kurulumu kontrol edin.");
+    });
+    connect(probe, &QProcess::finished, this, [=](int code, QProcess::ExitStatus exit) {
+      if (code || exit != QProcess::NormalExit ||
+          !handoff::compatible(probe->readAllStandardOutput()))
+        return finish("Aktarım için TCF 1.5 veya üzeri gerekiyor.");
+      QProcess reader;
+      reader.setProgram(program);
+      reader.setArguments({"--agkor-stdin"});
+      finish(handoff::start(reader, data)
+                 ? "TCF başlatıldı. Seçtiğiniz anın tam raporu ayrı pencerede inceleniyor."
+                 : "TCF aktarımı başarısız. JSON kaydet seçeneğini kullanın.");
+    });
+    probe->start(program, {"--version"});
+    QTimer::singleShot(3000, probe, &QProcess::kill);
   }
 
 public:
@@ -321,12 +372,15 @@ public:
     auto col = new QVBoxLayout(this);
     col->setContentsMargins(28, 25, 28, 22);
     col->setSpacing(18);
-    auto top = ui::header("AĞKOR", "Olay inceleme · 1.4", "A");
+    auto top = ui::header("AĞKOR", "Olay inceleme · 1.5", "A");
     demo = ui::button("Örnek");
     open = ui::button("Dosya aç");
-    save = ui::button("JSON kaydet", true);
+    save = ui::button("JSON kaydet");
+    transfer = ui::button("TCF’de aç", true);
+    transfer->setToolTip("Filtrelerden bağımsız tam raporu TCF 1.5 ile yerel olarak aç");
+    connect(transfer, &QPushButton::clicked, this, &Window::openTcf);
     saveCsv = ui::button("Görünümü CSV kaydet");
-    for (auto b : {demo, open, saveCsv, save})
+    for (auto b : {demo, open, saveCsv, save, transfer})
       top->addWidget(b);
     col->addLayout(top);
     auto options = new QHBoxLayout;
@@ -593,8 +647,25 @@ public:
       std::cerr << "test failed at " << __LINE__ << "\n";
       return false;
     }
+    if (!transfer->isEnabled() || data != snapshot() ||
+        data.contains("account") || data.contains("host") ||
+        handoff::compatible("TULPAR 1.4.0") || !handoff::compatible("TULPAR 1.5.0"))
+      return false;
+#ifdef Q_OS_LINUX
+    QProcess reader;
+    reader.setProgram("/usr/bin/cat");
+    QFile received(tmp.filePath("received.json"));
+    reader.setStandardOutputFile(received.fileName());
+    if (handoff::start(reader, QByteArray(handoff::limit + 1, ' ')) ||
+        !handoff::start(reader, data))
+      return false;
+    for (int i = 0; i < 200 && received.size() != data.size(); ++i)
+      QThread::msleep(10);
+    if (!received.open(QIODevice::ReadOnly) || received.readAll() != data)
+      return false;
+#endif
     threshold.setValue(4);
-    if (save->isEnabled()) {
+    if (save->isEnabled() || transfer->isEnabled()) {
       std::cerr << "test failed at " << __LINE__ << "\n";
       return false;
     }
@@ -615,7 +686,7 @@ public:
       return false;
     checkSource();
     finish();
-    if (saveCsv->isEnabled() || save->isEnabled())
+    if (saveCsv->isEnabled() || save->isEnabled() || transfer->isEnabled())
       return false;
     QFile demoFile(sample());
     if (!demoFile.open(QIODevice::ReadOnly) ||
@@ -661,9 +732,9 @@ public:
 int main(int argc, char **argv) {
   QApplication app(argc, argv);
   app.setDesktopFileName("agkor-desktop");
-  app.setApplicationVersion("1.4.0");
+  app.setApplicationVersion("1.5.0");
   if (app.arguments().contains("--version")) {
-    std::cout << "AĞKOR 1.4.0\n";
+    std::cout << "AĞKOR 1.5.0\n";
     return 0;
   }
   ui::theme(app);

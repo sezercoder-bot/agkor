@@ -1,3 +1,11 @@
+# AĞKOR 1.5.0 · 2026-12-20
+
+Bir analiz tamamlanınca **TCF’de aç** düğmesiyle raporu ayrı bir TCF penceresine aktar. Tablodaki filtrelerden bağımsız olarak **JSON kaydet** ile aynı içerik gönderilir. İzleme açıkken yalnızca düğmeye bastığın andaki sonuçlar aktarılır. AĞKOR’u kapatsan da TCF açık kalır.
+
+Aktarım için Linux ve kurulu TCF 1.5 veya üzeri gerekir. TCF yoksa AĞKOR tek başına çalışır. Rapor 1 MiB’ı aşarsa daha küçük bir olay dosyası seç.
+
+The desktop checks the installed TCF version and passes a single local snapshot using Linux memfd and standard input. No temporary report path, shell or network service is involved. The report includes alert times, platforms, line numbers, chain links, analysis settings and hourly counts. Account names, host names, the input path and raw JSONL stay out of the transfer. Review the report before sharing it.
+
 # AĞKOR 1.4.0 · 2026-12-19
 
 **Olay zincirleri** sekmesinde eşik uyarısından girişe, ardından varsa ilk grup değişikliğine kadar geçen süreleri incele. Bir satıra çift tıklayarak yalnızca o zincirin bulgularını gör. **Zincirleri CSV kaydet** tüm zincirleri dışa aktarır. Girdi yenilendiğinde tek zincir seçimi temizlenir.

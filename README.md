@@ -1,6 +1,21 @@
 # AĞKOR
 
-**[v1.5.0 · Debian 13 · Sürüm notları / Release notes](CHANGELOG.md)**
+**[v1.6.0 · Debian 13 · Sürüm notları / Release notes](CHANGELOG.md)**
+
+## Analiz kapsamı / Analysis scope
+
+**Analiz kapsamı** bölümünde Windows veya Linux seç. **Tarih · UTC** ile ilk ve son günü belirtip **Analiz et** düğmesine bas. Örnekte 1 Ocak 2026 için Windows seçersen 6 olayın 4’ü analize girer. **Sıfırla** tüm dosyayı yeniden inceler. Başka dosya açmak kapsamı sıfırlar. Kapsamı düzenlemek dosya izlemeyi durdurur.
+
+Tarih aralığı iki uçtaki günleri de içerir. Analiz yalnızca bu kapsamdaki olaylarla başlar. Dışarıda kalan başarısız girişler eşiği tetiklemez. Tablo filtreleri yalnızca görünümü süzer. JSON ve TCF aktarımı tüm seçili kapsamı içerir.
+
+The Rust engine validates the complete input, then filters by UTC calendar day and system before correlation. Counts, hourly buckets and chains use the selected events and keep original line numbers. The optional scope object records the original event count and selection. Without scope flags the report format stays unchanged. Use TCF 1.6 to retain scope metadata in case files.
+
+```sh
+./build/agkor --hourly --chains --platform windows --from 2026-01-01 --through 2026-01-01 events.jsonl
+./build/agkor --chains --from 2026-01-02 examples/midnight.jsonl 1 5
+```
+
+Each date flag can be used alone. The second command reports two events and no chain because the failure happened the previous UTC day.
 
 ## TCF’de aç / Open in TCF
 
@@ -26,7 +41,7 @@ Open `examples/midnight.jsonl` with threshold 1 and a five-minute window. Lines 
 
 Örnek dosya açılışta yüklenir. Giriş eşiği veya süreyi değiştirip **Analiz et** düğmesine bas. Listeyi UTC saati, işletim sistemi ve bulgu türüne göre süz. **JSON kaydet** görünüm filtrelerinden bağımsız olarak tüm bulguları, saatlik özeti ve analiz ayarlarını yazar. Adlar ve kaynak dosya yolu rapora eklenmez.
 
-The Turkish desktop runs the Rust engine locally on normalized JSONL (up to 16 MiB, 30-second analysis timeout). Use RFC 3339 timestamps with seconds and an offset. It opens the sample on startup. Use Ctrl+O to load a file and Ctrl+S to save the full report. Filters affect only the table. Keep the engine, sample and desktop executable together. Cargo fetches locked dependencies on the first build.
+The Turkish desktop runs the Rust engine locally on normalized JSONL (up to 16 MiB, 30-second analysis timeout). Use RFC 3339 timestamps with seconds and an offset. It opens the sample on startup. Use Ctrl+O to load a file and Ctrl+S to save the full report. Display filters only affect the findings table and its CSV. Keep the engine, sample and desktop executable together. Cargo fetches locked dependencies on the first build.
 
 ### Debian 13 · Derleme ve kurulum / Build and install
 
@@ -41,7 +56,7 @@ Menü kısayoluyla kurmak istersen aşağıdaki komutları depo kökünde çalı
 
 ~~~sh
 make deb
-sudo apt install ./dist/agkor-desktop_1.5.0_$(dpkg --print-architecture).deb
+sudo apt install ./dist/agkor-desktop_1.6.0_$(dpkg --print-architecture).deb
 ~~~
 
 ## Komut satırı / CLI
@@ -113,7 +128,7 @@ This CLI polls a regular local export up to 16 MiB. It reads the full file after
 
 Dosya başına en fazla 16 MiB ve 100.000 olay, satır sonu dahil satır başına 64 KiB kabul edilir. Büyük dosyaları bölerken oturumun farklı parçalara dağılabileceğini unutma. Analiz penceresi her dosyada yeniden başlar.
 
-The Rust CLI delegates to `agkor::analyze` in `src/lib.rs`. It bounds line reads before parsing and sorts valid records by timestamp and original line. Python file analysis and the watcher share `snapshot`. The watcher checks file metadata before and after reading and retries after a failed read. This check cannot guarantee atomicity. Prefer publishing a complete file by atomic replacement.
+The Rust CLI delegates to `agkor::analyze_scoped` in `src/lib.rs`. It bounds line reads before parsing and sorts valid records by timestamp and original line. Python file analysis and the watcher share `snapshot`. The watcher checks file metadata before and after reading and retries after a failed read. This check cannot guarantee atomicity. Prefer publishing a complete file by atomic replacement.
 
 ## Olay zincirleri / Alert chains
 
@@ -130,4 +145,4 @@ With `--chains`, the latest threshold crossing can link to the next qualifying s
 
 **Saatlik dağılım** sekmesinde en fazla başarısız giriş görülen saati bul. Satıra çift tıklayarak o saatin bulgularına geç. **Grup değişimli zincir** filtresi, başarısız girişler ve başarılı giriş sonrasında bir grup değişikliği de görülen zincirleri gösterir. **Saatleri CSV kaydet** ile saatlik tabloyu dışa aktar.
 
-The hourly tab covers observed UTC hours across all systems. The failure percentage uses successful and failed sign-ins only. Hours with group changes alone show a dash and an empty CSV percentage. Findings filters apply to the findings export. The full JSON report remains unchanged.
+The hourly tab covers observed UTC hours within the selected scope. The failure percentage uses successful and failed sign-ins only. Hours with group changes alone show a dash and an empty CSV percentage. Findings filters apply to the findings export. The full JSON report remains unchanged.

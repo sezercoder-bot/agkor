@@ -1,5 +1,5 @@
 //! Correlate exported events. Identity strings stay in memory.
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use chrono::{DateTime, Duration, NaiveDate, SecondsFormat, Utc};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Read};
@@ -89,6 +89,42 @@ pub fn analyze(
     analyze_with_chains(source, threshold, minutes, hourly, false)
 }
 
+/// An optional system and inclusive UTC calendar range. Validation applies
+/// even if the input is empty. Existing callers get an unrestricted scope.
+#[derive(Default)]
+pub struct Scope {
+    platform: Option<String>,
+    from: Option<NaiveDate>,
+    through: Option<NaiveDate>,
+}
+
+impl Scope {
+    pub fn new(platform: Option<&str>, from: Option<&str>, through: Option<&str>) -> Result<Self, String> {
+        fn day(text: &str) -> Result<NaiveDate, String> {
+            NaiveDate::parse_from_str(text, "%Y-%m-%d")
+                .ok()
+                .filter(|date| text.len() == 10 && !text.starts_with("0000") && date.to_string() == text)
+                .ok_or_else(|| "Expected a UTC date in YYYY-MM-DD format".into())
+        }
+        if !matches!(platform, None | Some("linux" | "windows")) {
+            return Err("Expected linux or windows".into());
+        }
+        let from = from.map(day).transpose()?;
+        let through = through.map(day).transpose()?;
+        if matches!((from, through), (Some(a), Some(b)) if a > b) {
+            return Err("Start date is after end date".into());
+        }
+        Ok(Self { platform: platform.map(str::to_owned), from, through })
+    }
+
+    fn includes(&self, e: &Event) -> bool {
+        let day = e.time.date_naive();
+        self.platform.as_ref().is_none_or(|p| p == &e.key[0])
+            && self.from.is_none_or(|d| day >= d)
+            && self.through.is_none_or(|d| day <= d)
+    }
+}
+
 /// Link alert lines without emitting host or account identifiers.
 /// Each stage must follow the previous one within the configured window.
 pub fn analyze_with_chains(
@@ -98,11 +134,26 @@ pub fn analyze_with_chains(
     hourly: bool,
     link: bool,
 ) -> Result<Value, String> {
+    analyze_scoped(source, threshold, minutes, hourly, link, &Scope::default())
+}
+
+/// Validate every input line first, then correlate only selected events.
+/// Preserve original line numbers and never borrow a threshold from outside.
+pub fn analyze_scoped(
+    source: impl BufRead,
+    threshold: usize,
+    minutes: i64,
+    hourly: bool,
+    link: bool,
+    scope: &Scope,
+) -> Result<Value, String> {
     if threshold == 0 || !(1..=1440).contains(&minutes) {
         return Err("Expected threshold >= 1 and minutes in 1..1440".into());
     }
     let window = Duration::minutes(minutes);
     let mut records = read_events(source)?;
+    let input_events = records.len();
+    records.retain(|e| scope.includes(e));
     records.sort_unstable_by_key(|e| (e.time, e.line));
     let mut history = HashMap::new();
     let mut crossings = HashMap::new();
@@ -174,12 +225,58 @@ pub fn analyze_with_chains(
         report["chains"] = Value::Array(chains);
         report["parameters"] = json!({"threshold": threshold, "minutes": minutes});
     }
+    if scope.platform.is_some() || scope.from.is_some() || scope.through.is_some() {
+        report["scope"] = json!({
+            "platform": scope.platform,
+            "from": scope.from.map(|d| d.to_string()),
+            "through": scope.through.map(|d| d.to_string()),
+            "input_events": input_events,
+        });
+    }
     Ok(report)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn validate_scope() {
+        assert!(Scope::new(Some("other"), None, None).is_err());
+        for day in ["2026-02-29", "2026-1-01", "0000-01-01", "not a date"] {
+            assert!(Scope::new(None, Some(day), None).is_err());
+        }
+        assert!(Scope::new(None, Some("2026-01-02"), Some("2026-01-01")).is_err());
+    }
+
+    #[test]
+    fn scoped_analysis_preserves_original_lines() {
+        let sample = include_bytes!("../events.jsonl");
+        let scope = Scope::new(Some("windows"), Some("2026-01-01"), Some("2026-01-01")).unwrap();
+        let result = analyze_scoped(&sample[..], 3, 5, true, true, &scope).unwrap();
+        assert_eq!(result["events"], 4);
+        assert_eq!(result["scope"]["input_events"], 6);
+        assert_eq!(result["chains"][0]["failure_line"], 4);
+        assert_eq!(result["chains"][0]["success_line"], 5);
+        assert_eq!(result["hourly_utc"]["2026-01-01T10:00:00Z"]["failure"], 3);
+        assert!(!result.to_string().contains("demo"));
+    }
+
+    #[test]
+    fn date_boundary_resets_history_and_respects_offsets() {
+        let raw = include_str!("../examples/midnight.jsonl")
+            .replace("2026-01-01T23:59:58.100Z", "2026-01-02T02:59:58.100+03:00");
+        let scope = Scope::new(None, Some("2026-01-02"), None).unwrap();
+        let result = analyze_scoped(raw.as_bytes(), 1, 5, true, true, &scope).unwrap();
+        assert_eq!(result["events"], 2);
+        assert_eq!(result["chains"], json!([]));
+        assert_eq!(result["alerts"].as_array().unwrap().len(), 1);
+        let first = Scope::new(None, None, Some("2026-01-01")).unwrap();
+        let prev = analyze_scoped(raw.as_bytes(), 1, 5, true, true, &first).unwrap();
+        assert_eq!(prev["events"], 1);
+        assert_eq!(prev["alerts"][0]["line"], 2);
+        assert!(analyze_scoped(format!("{raw}\n{{}}").as_bytes(), 1, 5, true, true, &scope).is_err());
+    }
+
     #[test]
     fn offset_buckets() {
         let raw = include_str!("../events.jsonl").replace("10:00:00Z", "12:00:00+03:00");

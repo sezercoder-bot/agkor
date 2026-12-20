@@ -1,3 +1,18 @@
+# AĞKOR 1.6.0 · 2026-12-20
+
+**Analiz kapsamı** bölümünde Windows veya Linux seç. **Tarih · UTC** ile ilk ve son günü belirtip **Analiz et** düğmesine bas. Örnekte 1 Ocak 2026 için Windows seçersen 6 olayın 4’ü analize girer. **Sıfırla** tüm dosyayı yeniden inceler. Başka dosya açmak kapsamı sıfırlar. Kapsamı düzenlemek dosya izlemeyi durdurur.
+
+Tarih aralığı iki uçtaki günleri de içerir. Analiz yalnızca bu kapsamdaki olaylarla başlar. Dışarıda kalan başarısız girişler eşiği tetiklemez. Tablo filtreleri yalnızca görünümü süzer. JSON ve TCF aktarımı tüm seçili kapsamı içerir.
+
+The Rust engine validates the complete input, then filters by UTC calendar day and system before correlation. Counts, hourly buckets and chains use the selected events and keep original line numbers. The optional scope object records the original event count and selection. Without scope flags the report format stays unchanged. Use TCF 1.6 to retain scope metadata in case files.
+
+```sh
+./build/agkor --hourly --chains --platform windows --from 2026-01-01 --through 2026-01-01 events.jsonl
+./build/agkor --chains --from 2026-01-02 examples/midnight.jsonl 1 5
+```
+
+Each date flag can be used alone. The second command reports two events and no chain because the failure happened the previous UTC day.
+
 # AĞKOR 1.5.0 · 2026-12-20
 
 Bir analiz tamamlanınca **TCF’de aç** düğmesiyle raporu ayrı bir TCF penceresine aktar. Tablodaki filtrelerden bağımsız olarak **JSON kaydet** ile aynı içerik gönderilir. İzleme açıkken yalnızca düğmeye bastığın andaki sonuçlar aktarılır. AĞKOR’u kapatsan da TCF açık kalır.

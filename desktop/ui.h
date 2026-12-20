@@ -56,7 +56,7 @@ inline void theme(QApplication &app) {
   app.setPalette(pal);
   app.setStyleSheet(R"(
  QWidget{font:14px "DejaVu Sans";color:#e6ebf3}
- QPushButton,QLineEdit,QComboBox{background:#202632;border:1px solid #323b48;padding:8px 11px;border-radius:8px;min-height:19px}
+ QPushButton,QLineEdit,QComboBox,QDateEdit{background:#202632;border:1px solid #323b48;padding:8px 11px;border-radius:8px;min-height:19px}
  QComboBox{padding-right:22px} QSpinBox{min-height:34px}
  QPushButton:hover{background:#303949}
  QPushButton:pressed{background:#495368}

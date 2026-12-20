@@ -8,6 +8,8 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
+#include <QDateEdit>
+#include <QSignalBlocker>
 #include <QEventLoop>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -163,6 +165,24 @@ class Window : public QWidget {
   }
   QComboBox platform, kind, hour;
   QSpinBox threshold, minutes;
+  QComboBox systemScope;
+  QCheckBox days{"Tarih · UTC"};
+  QDateEdit firstDay, lastDay;
+  QLabel *coverage;
+  QPushButton *resetScope;
+  void scopeControls() {
+    systemScope.setEnabled(!busy);
+    days.setEnabled(!busy);
+    firstDay.setEnabled(!busy && days.isChecked());
+    lastDay.setEnabled(firstDay.isEnabled());
+    resetScope->setEnabled(!busy && (systemScope.currentIndex() || days.isChecked()));
+  }
+  void allEvents() {
+    const QSignalBlocker a(systemScope), b(days);
+    systemScope.setCurrentIndex(0);
+    days.setChecked(false);
+    scopeControls();
+  }
   QLabel *fileLabel, *status, *matched;
   QLabel *values[4];
   QPushButton *save, *analyze, *open, *demo;
@@ -208,6 +228,7 @@ class Window : public QWidget {
   }
   void toggle(bool working) {
     busy = working;
+    scopeControls();
     updateTransfer();
     for (auto b : {open, demo, analyze})
       b->setEnabled(!working);
@@ -220,6 +241,7 @@ class Window : public QWidget {
   }
   void clearReport() {
     report = {};
+    coverage->clear();
     updateTransfer();
     chains.refresh(report);
     chainSummary->setText(chains.summary());
@@ -260,6 +282,15 @@ class Window : public QWidget {
       return;
     }
     report = obj;
+    const int total = obj["events"].toInt();
+    const int original = obj["scope"].toObject().value("input_events").toInt(total);
+    coverage->setText(QString("%1 / %2 olay").arg(total).arg(original));
+    const auto buckets = obj["hourly_utc"].toObject().keys();
+    if (!days.isChecked() && !buckets.isEmpty()) {
+      const QSignalBlocker a(firstDay), b(lastDay);
+      firstDay.setDate(QDate::fromString(buckets.first().left(10), Qt::ISODate));
+      lastDay.setDate(QDate::fromString(buckets.last().left(10), Qt::ISODate));
+    }
     chains.refresh(report);
     chainSummary->setText(chains.summary());
     activity.resetHours(obj.value("hourly_utc").toObject());
@@ -288,8 +319,10 @@ class Window : public QWidget {
   void load(QString name, bool updating = false) {
     if (name.isEmpty() || busy)
       return;
-    if (!updating && source != name)
+    if (!updating && source != QFileInfo(name).absoluteFilePath()) {
       follow.setChecked(false);
+      allEvents();
+    }
     selectedHour = updating ? hour.currentData().toString() : QString();
     source = QFileInfo(name).absoluteFilePath();
     observed = signature(source);
@@ -308,9 +341,17 @@ class Window : public QWidget {
     }
     toggle(true);
     status->setText("Yerel analiz sürüyor…");
-    engine.start(binary(),
-                 {"--hourly", "--chains", source, QString::number(threshold.value()),
-                  QString::number(minutes.value())});
+    QStringList args{"--hourly", "--chains"};
+    if (systemScope.currentIndex())
+      args << "--platform" << systemScope.currentData().toString();
+    if (days.isChecked()) {
+      if (firstDay.date() > lastDay.date())
+        return fail("Başlangıç tarihi bitiş tarihinden sonra olamaz.");
+      args << "--from" << firstDay.date().toString(Qt::ISODate)
+           << "--through" << lastDay.date().toString(Qt::ISODate);
+    }
+    args << "--" << source << QString::number(threshold.value()) << QString::number(minutes.value());
+    engine.start(binary(), args);
     limit.start(30000);
   }
   QByteArray snapshot() const {
@@ -368,16 +409,16 @@ class Window : public QWidget {
 public:
   Window() {
     setWindowTitle("AĞKOR · Olay inceleme");
-    resize(1020, 660);
+    resize(1040, 734);
     auto col = new QVBoxLayout(this);
     col->setContentsMargins(28, 25, 28, 22);
     col->setSpacing(18);
-    auto top = ui::header("AĞKOR", "Olay inceleme · 1.5", "A");
+    auto top = ui::header("AĞKOR", "Olay inceleme · 1.6", "A");
     demo = ui::button("Örnek");
     open = ui::button("Dosya aç");
     save = ui::button("JSON kaydet");
     transfer = ui::button("TCF’de aç", true);
-    transfer->setToolTip("Filtrelerden bağımsız tam raporu TCF 1.5 ile yerel olarak aç");
+    transfer->setToolTip("Seçilen analiz kapsamındaki raporu TCF ile aç. Tablo filtreleri aktarımı etkilemez.");
     connect(transfer, &QPushButton::clicked, this, &Window::openTcf);
     saveCsv = ui::button("Görünümü CSV kaydet");
     for (auto b : {demo, open, saveCsv, save, transfer})
@@ -420,6 +461,41 @@ public:
     analyze = ui::button("Analiz et");
     options->addWidget(analyze);
     col->addLayout(options);
+    auto scope = new QHBoxLayout;
+    scope->addWidget(ui::label("Analiz kapsamı", "font-weight:bold;color:#f1c77e"));
+    systemScope.setAccessibleName("Analiz edilecek sistem");
+    systemScope.addItem("Tüm sistemler", "");
+    systemScope.addItem("Windows", "windows");
+    systemScope.addItem("Linux", "linux");
+    scope->addWidget(&systemScope);
+    scope->addWidget(&days);
+    days.setToolTip("İlk ve son gün dahil. Kapsam dışındaki olaylar zincirleri etkilemez.");
+    auto changed = [this] {
+      follow.setChecked(false);
+      clearReport();
+      scopeControls();
+      status->setText("Kapsam değişti. Yeni sonuçlar için Analiz et düğmesine basın.");
+    };
+    connect(&systemScope, &QComboBox::currentIndexChanged, this, changed);
+    connect(&days, &QCheckBox::toggled, this, changed);
+    for (auto field : {&firstDay, &lastDay}) {
+      field->setAccessibleName(field == &firstDay ? "İlk gün UTC" : "Son gün UTC");
+      field->setCalendarPopup(true);
+      field->setDisplayFormat("dd.MM.yyyy");
+      field->setDate(QDateTime::currentDateTimeUtc().date());
+      field->setMinimumWidth(125);
+      scope->addWidget(field);
+      connect(field, &QDateEdit::dateChanged, this, changed);
+      if (field == &firstDay)
+        scope->addWidget(ui::label("–"));
+    }
+    resetScope = ui::button("Sıfırla");
+    connect(resetScope, &QPushButton::clicked, this, [this] { allEvents(); load(source); });
+    scope->addWidget(resetScope);
+    scope->addStretch();
+    coverage = ui::label("", "color:#85dbca;font-weight:bold");
+    scope->addWidget(coverage);
+    col->addLayout(scope);
     auto cards = new QHBoxLayout;
     cards->setSpacing(12);
     const QStringList titles = {"Toplam olay", "Başarısız giriş",
@@ -446,6 +522,7 @@ public:
     matched = ui::label("", "color:#98a4b6");
     line->addWidget(matched);
     line->addStretch();
+    platform.setAccessibleName("Tabloda gösterilecek sistem");
     platform.addItem("Tüm sistemler", "");
     platform.addItem("Windows", "windows");
     platform.addItem("Linux", "linux");
@@ -590,6 +667,27 @@ public:
       std::cerr << "test failed at " << __LINE__ << "\n";
       return false;
     }
+    systemScope.setCurrentIndex(1);
+    days.setChecked(true);
+    if (save->isEnabled() || firstDay.date() != QDate(2026, 1, 1))
+      return false;
+    analyze->click();
+    finish();
+    if (findings.rowCount() != 2 || coverage->text() != "4 / 6 olay" ||
+        report["scope"].toObject()["platform"] != "windows" ||
+        !transfer->isEnabled() || !findings.csv().contains(",4,1"))
+      return false;
+    const auto scoped = qEnvironmentVariable("AGKOR_SCOPE_SCREENSHOT");
+    if (!scoped.isEmpty() && !grab().save(scoped))
+      return false;
+    firstDay.setDate(QDate(2026, 1, 2));
+    analyze->click();
+    if (save->isEnabled() || busy || transfer->isEnabled())
+      return false;
+    resetScope->click();
+    finish();
+    if (report.contains("scope") || findings.rowCount() != 3)
+      return false;
     views->setCurrentIndex(2);
     if (chains.rowCount() != 1 || !chains.csv().contains(",4,5,,60000,\r\n") ||
         !saveCsv->isEnabled() || chains.csv().contains("demo"))
@@ -732,9 +830,9 @@ public:
 int main(int argc, char **argv) {
   QApplication app(argc, argv);
   app.setDesktopFileName("agkor-desktop");
-  app.setApplicationVersion("1.5.0");
+  app.setApplicationVersion("1.6.0");
   if (app.arguments().contains("--version")) {
-    std::cout << "AĞKOR 1.5.0\n";
+    std::cout << "AĞKOR 1.6.0\n";
     return 0;
   }
   ui::theme(app);

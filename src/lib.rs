@@ -27,7 +27,7 @@ fn parse(line: usize, raw: &str) -> Option<Event> {
     let time = DateTime::parse_from_rfc3339(field("time")?)
         .ok()?
         .with_timezone(&Utc);
-    let code = match &obj["event"] {
+    let code = match obj.get("event")? {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
         _ => return None,
@@ -66,7 +66,11 @@ fn read_events(mut source: impl BufRead) -> Result<Vec<Event>, String> {
             return Err(format!("Line {line} exceeds 64 KiB"));
         }
         let text = std::str::from_utf8(&raw).map_err(|_| format!("Invalid UTF-8 on line {line}"))?;
-        let text = if line == 1 { text.trim_start_matches('\u{feff}') } else { text };
+        let text = if line == 1 {
+            text.strip_prefix('\u{feff}').unwrap_or(text)
+        } else {
+            text
+        };
         if text.trim().is_empty() {
             continue;
         }
@@ -352,5 +356,115 @@ mod tests {
         assert_eq!(report["chains"][0]["group_line"], 7);
         assert!(!report.to_string().contains("demo"));
         assert!(analyze(raw.as_bytes(), 3, 5, true).unwrap().get("chains").is_none());
+    }
+
+    #[test]
+    fn malformed_jsonl_variants_are_rejected_with_line_numbers() {
+        let bad_lines = [
+            "\"just a string\"",
+            "123",
+            "true",
+            "null",
+            "[]",
+            "{\"time\":\"2026-01-01T10:00:00Z\",\"platform\":\"windows\",\"host\":\"h\",\"account\":\"a\",\"event\":4625} trailing",
+            "{\"time\":\"2026-01-01T10:00:00Z\",\"platform\":\"windows\",\"host\":\"h\",\"account\":\"a\",\"event\":4625.0}",
+            "{\"time\":\"2026-01-01T10:00:00Z\",\"platform\":\"windows\",\"host\":\"h\",\"account\":\"a\",\"event\":true}",
+            "{\"time\":\"2026-01-01T10:00:00Z\",\"platform\":\"linux\",\"host\":\"h\",\"account\":\"a\",\"event\":4625}",
+            "{\"time\":\"2026-01-01T10:00:00Z\",\"platform\":\"windows\",\"host\":\"   \",\"account\":\"a\",\"event\":4625}",
+            "{\"time\":\"2026-01-01T10:00:00Z\",\"platform\":\"windows\",\"host\":\"h\",\"account\":\"\",\"event\":4625}",
+            "{\"time\":\"2026-01-01T10:00:00\",\"platform\":\"windows\",\"host\":\"h\",\"account\":\"a\",\"event\":4625}",
+            "{\"time\":\"2026-02-29T10:00:00Z\",\"platform\":\"windows\",\"host\":\"h\",\"account\":\"a\",\"event\":4625}",
+            "{\"time\":\"2026-01-01T10:00:00Z\",\"platform\":\"windows\",\"host\":\"h\",\"account\":\"a\",\"event\":4625,\"x\":NaN}",
+            "{\"time\":\"2026-01-01T10:00:00Z\"",
+        ];
+        for bad in bad_lines {
+            let input = format!("\n{bad}\n");
+            assert_eq!(
+                analyze(input.as_bytes(), 1, 5, false).unwrap_err(),
+                "Invalid event on line 2",
+                "expected rejection for: {bad}"
+            );
+        }
+        // Single UTF-8 BOM on line 1 is allowed; double BOM is rejected.
+        let valid = b"{\"time\":\"2026-01-01T10:00:00Z\",\"platform\":\"windows\",\"host\":\"h\",\"account\":\"a\",\"event\":4625}\n";
+        let mut single_bom = b"\xef\xbb\xbf".to_vec();
+        single_bom.extend_from_slice(valid);
+        assert_eq!(analyze(single_bom.as_slice(), 1, 5, false).unwrap()["events"], 1);
+        let mut double_bom = b"\xef\xbb\xbf\xef\xbb\xbf".to_vec();
+        double_bom.extend_from_slice(valid);
+        assert_eq!(
+            analyze(double_bom.as_slice(), 1, 5, false).unwrap_err(),
+            "Invalid event on line 1"
+        );
+    }
+
+    #[test]
+    fn boundary_utc_dates_and_leap_years() {
+        for valid in ["0001-01-01", "2000-02-29", "2024-02-29", "9999-12-31"] {
+            assert!(Scope::new(None, Some(valid), Some(valid)).is_ok(), "should accept {valid}");
+        }
+        for invalid in [
+            "0000-01-01",
+            "1900-02-29",
+            "2026-02-29",
+            "+2026-01-01",
+            "2026-01-01 ",
+            " 2026-01-01",
+            "2026-13-01",
+        ] {
+            assert!(Scope::new(None, Some(invalid), None).is_err(), "should reject {invalid}");
+            assert!(Scope::new(None, None, Some(invalid)).is_err(), "should reject {invalid}");
+        }
+        // Year-end rollover with timezone offsets crossing UTC midnight.
+        let rows = format!(
+            "{}\n{}\n{}\n",
+            json!({"time":"2026-01-01T01:30:00+03:00","platform":"linux","host":"h","account":"a","event":"auth_failed"}),
+            json!({"time":"2025-12-31T22:30:00-02:00","platform":"linux","host":"h","account":"a","event":"auth_failed"}),
+            json!({"time":"2024-02-29T23:59:59.999Z","platform":"linux","host":"h","account":"a","event":"auth_failed"}),
+        );
+        let dec31 = Scope::new(None, Some("2025-12-31"), Some("2025-12-31")).unwrap();
+        let r_dec31 = analyze_scoped(rows.as_bytes(), 1, 5, true, true, &dec31).unwrap();
+        assert_eq!(r_dec31["events"], 1);
+        assert_eq!(r_dec31["alerts"][0]["line"], 1);
+
+        let jan01 = Scope::new(None, Some("2026-01-01"), Some("2026-01-01")).unwrap();
+        let r_jan01 = analyze_scoped(rows.as_bytes(), 1, 5, true, true, &jan01).unwrap();
+        assert_eq!(r_jan01["events"], 1);
+        assert_eq!(r_jan01["alerts"][0]["line"], 2);
+
+        let leap = Scope::new(None, Some("2024-02-29"), Some("2024-02-29")).unwrap();
+        let r_leap = analyze_scoped(rows.as_bytes(), 1, 5, true, true, &leap).unwrap();
+        assert_eq!(r_leap["events"], 1);
+        assert_eq!(r_leap["alerts"][0]["line"], 3);
+    }
+
+    #[test]
+    fn empty_scopes_and_zero_event_inputs() {
+        let empty_scope = Scope::new(Some("linux"), Some("2026-01-01"), Some("2026-01-01")).unwrap();
+        for empty_input in ["", "   \n\t\n"] {
+            let report = analyze_scoped(empty_input.as_bytes(), 1, 5, true, true, &empty_scope).unwrap();
+            assert_eq!(report["events"], 0);
+            assert_eq!(report["counts"], json!({}));
+            assert_eq!(report["alerts"], json!([]));
+            assert_eq!(report["hourly_utc"], json!({}));
+            assert_eq!(report["chains"], json!([]));
+            assert_eq!(report["scope"]["input_events"], 0);
+            assert_eq!(report["scope"]["platform"], "linux");
+        }
+        // Platform mismatch filters all events to zero while keeping input_events count.
+        let win_only = include_bytes!("../examples/midnight.jsonl");
+        let linux_only = Scope::new(Some("linux"), None, None).unwrap();
+        let report = analyze_scoped(&win_only[..], 1, 5, true, true, &linux_only).unwrap();
+        assert_eq!(report["events"], 0);
+        assert_eq!(report["scope"]["input_events"], 3);
+        assert_eq!(report["counts"], json!({}));
+        assert_eq!(report["hourly_utc"], json!({}));
+        assert_eq!(report["chains"], json!([]));
+        assert_eq!(report["alerts"], json!([]));
+
+        // Parameter validation still fails on empty input.
+        assert!(analyze_scoped(&b""[..], 0, 5, false, false, &Scope::default()).is_err());
+        assert!(analyze_scoped(&b""[..], 1, 0, false, false, &Scope::default()).is_err());
+        assert!(analyze_scoped(&b""[..], 1, 1441, false, false, &Scope::default()).is_err());
     }
 }

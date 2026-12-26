@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Rust, Python & Qt6 C++ checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install C++ and Qt6 build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            qt6-base-dev
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Rust engine and Qt6 desktop (Makefile)
+        run: make all
+
+      - name: Run Rust unit tests
+        run: cargo test --locked
+
+      - name: Run Python unit tests
+        run: python3 -m unittest -v
+
+      - name: Run Qt6 desktop offscreen test
+        run: QT_QPA_PLATFORM=offscreen build/agkor-desktop --test

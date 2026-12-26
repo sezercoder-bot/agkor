@@ -52,8 +52,17 @@ def snapshot(path, threshold, minutes, *, chains=False):
         return report
 
 
+def _reject_constant(_value):
+    raise ValueError("Non-standard JSON constant")
+
+
 def analyze(lines, threshold, minutes, chains=False):
-    if threshold < 1 or not 1 <= minutes <= 1440:
+    if (
+        isinstance(threshold, bool)
+        or isinstance(minutes, bool)
+        or threshold < 1
+        or not 1 <= minutes <= 1440
+    ):
         raise ValueError("Use 1–1440 minutes and a positive threshold")
     records = []
     for number, line in enumerate(lines, 1):
@@ -62,9 +71,19 @@ def analyze(lines, threshold, minutes, chains=False):
         if len(records) == MAX_EVENTS:
             raise ValueError("Export exceeds 100000 events")
         try:
-            row = json.loads(line)
-            kind = EVENTS[row["platform"]][str(row["event"])]
-            stamp = datetime.fromisoformat(row["time"].replace("Z", "+00:00"))
+            row = json.loads(line, parse_constant=_reject_constant)
+            if not isinstance(row, dict):
+                raise ValueError
+            raw_event = row["event"]
+            if isinstance(raw_event, bool) or not isinstance(raw_event, (str, int)):
+                raise ValueError
+            kind = EVENTS[row["platform"]][str(raw_event)]
+            raw_time = row["time"]
+            if not isinstance(raw_time, str):
+                raise ValueError
+            if raw_time.endswith("Z"):
+                raw_time = raw_time[:-1] + "+00:00"
+            stamp = datetime.fromisoformat(raw_time)
             if stamp.tzinfo is None:
                 raise ValueError
             key = (row["platform"], row["host"], row["account"])
@@ -127,8 +146,10 @@ def main():
         parser.error("Use 1–1440 minutes and a positive threshold")
     try:
         print(json.dumps(snapshot(args.file, args.threshold, args.minutes, chains=args.chains), indent=2))
-    except (ValueError, OSError) as error:
+    except ValueError as error:
         parser.error(str(error))
+    except OSError as error:
+        parser.error(error.strerror or "Unreadable export")
 
 
 if __name__ == "__main__":

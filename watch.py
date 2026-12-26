@@ -1,6 +1,7 @@
 """Refresh AĞKOR's offline report when a local JSONL export changes."""
 import argparse
 import json
+import stat
 import sys
 import time
 from pathlib import Path
@@ -25,7 +26,7 @@ def watch(path, threshold, minutes, interval, once):
     while True:
         try:
             info = path.stat()
-            if not path.is_file():
+            if not stat.S_ISREG(info.st_mode):
                 raise ValueError("Expected a regular file")
             stamp = file_signature(info)
             if stamp != signature or last_error:

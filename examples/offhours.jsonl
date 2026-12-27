@@ -1,0 +1,9 @@
+{"time":"2026-01-03T02:14:00Z","platform":"linux","host":"edge-gw01","account":"ops-admin","source_ip":"198.51.100.77","location":"TR-IST","event":"session_open"}
+{"time":"2026-01-03T02:15:30Z","platform":"linux","host":"edge-gw01","account":"ops-admin","source_ip":"198.51.100.77","location":"TR-IST","event":"group_add"}
+{"time":"2026-01-03T23:40:00Z","platform":"windows","host":"eu-app01","account":"svc-sync","source_ip":"198.51.100.88","location":"DE-FRA","event":4624}
+{"time":"2026-01-03T23:42:15Z","platform":"windows","host":"us-db02","account":"svc-sync","source_ip":"203.0.113.99","location":"US-NYC","event":4624}
+{"time":"2026-01-04T03:00:00Z","platform":"linux","host":"batch-01","account":"night-batch","event":"auth_failed"}
+{"time":"2026-01-04T03:00:20Z","platform":"linux","host":"batch-01","account":"night-batch","event":"auth_failed"}
+{"time":"2026-01-04T03:00:40Z","platform":"linux","host":"batch-01","account":"night-batch","event":"auth_failed"}
+{"time":"2026-01-04T03:01:05Z","platform":"linux","host":"batch-01","account":"night-batch","event":"session_open"}
+{"time":"2026-01-04T03:01:45Z","platform":"linux","host":"batch-01","account":"night-batch","event":"group_add"}

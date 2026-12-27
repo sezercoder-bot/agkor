@@ -2,6 +2,7 @@
 #include "activity.h"
 #include "chains.h"
 #include "handoff.h"
+#include "risk.h"
 #include <QThread>
 #include <QTabWidget>
 #include <QSet>
@@ -18,6 +19,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMenu>
 #include <QProcess>
 #include <QShortcut>
 #include <QSpinBox>
@@ -39,14 +41,19 @@ public:
       return "Denemeler sonrası giriş";
     if (code == "group_change")
       return "Grup değişikliği";
+    if (code == "password_spray")
+      return "Parola püskürtme";
+    if (code == "multi_host_burst")
+      return "Çoklu makine / konum patlaması";
+    if (code == "off_hours_activity")
+      return "Mesai dışı etkinlik";
     return code;
   }
   QByteArray csv() const {
-    QByteArray bytes = "utc,platform,reason,source_line,chain\r\n";
+    QByteArray bytes = "utc,platform,reason,source_line,chain,risk_score,mitre\r\n";
     for (auto value : rows) {
       auto row = value.toObject();
-      // Only normalized timestamps, enum names and line numbers from the Rust
-      // engine.
+      // Only normalized timestamps, enum names, line numbers, scores, and MITRE IDs.
       bytes += row["time"].toString().toUtf8() + "," +
                row["platform"].toString().toUtf8() + "," +
                row["reason"].toString().toUtf8() + "," +
@@ -54,7 +61,8 @@ public:
       const int chain = links.value(row["line"].toInt());
       if (chain)
         bytes += QByteArray::number(chain);
-      bytes += "\r\n";
+      bytes += "," + QByteArray::number(row["score"].toInt()) + "," +
+               riskui::joinStrings(row["mitre"].toArray(), ";").toUtf8() + "\r\n";
     }
     return bytes;
   }
@@ -88,13 +96,14 @@ public:
     endResetModel();
   }
   int rowCount(const QModelIndex & = {}) const override { return rows.size(); }
-  int columnCount(const QModelIndex & = {}) const override { return 5; }
+  int columnCount(const QModelIndex & = {}) const override { return 7; }
   QVariant headerData(int section, Qt::Orientation direction,
                       int role) const override {
     if (direction != Qt::Horizontal || role != Qt::DisplayRole)
       return {};
-    return QStringList{"Zaman · UTC", "Sistem", "Bulgu", "Satır", "Zincir"}.value(
-        section);
+    return QStringList{"Zaman · UTC", "Sistem", "Bulgu", "Satır", "Zincir",
+                       "Risk", "MITRE"}
+        .value(section);
   }
   QVariant data(const QModelIndex &idx, int role) const override {
     if (!idx.isValid())
@@ -102,9 +111,13 @@ public:
     auto r = rows.at(idx.row()).toObject();
     auto code = r["reason"].toString();
     if (role == Qt::ForegroundRole && idx.column() == 2)
-      return QColor(code == "group_change"        ? "#7edbc9"
-                    : code == "repeated_failures" ? "#efc87e"
-                                                  : "#ff9994");
+      return QColor(code == "group_change"          ? "#7edbc9"
+                    : code == "repeated_failures"   ? "#efc87e"
+                    : code == "off_hours_activity"  ? "#9ec5fe"
+                    : code == "password_spray"      ? "#ffb37a"
+                                                    : "#ff9994");
+    if (role == Qt::ForegroundRole && idx.column() == 5)
+      return riskui::levelColor(r["severity"].toString("none"));
     if (role != Qt::DisplayRole)
       return {};
     switch (idx.column()) {
@@ -114,12 +127,20 @@ public:
       return r["platform"].toString() == "windows" ? "Windows" : "Linux";
     case 2:
       return reason(code);
+    case 3:
+      return r["line"].toInt();
     case 4: {
       int link = links.value(r["line"].toInt());
       return link ? QString("#%1").arg(link) : QString("—");
     }
-    default:
-      return r["line"].toInt();
+    case 5: {
+      const int score = r["score"].toInt();
+      return score > 0 ? QString("%1/100").arg(score) : QString("—");
+    }
+    default: {
+      const auto mitre = riskui::joinStrings(r["mitre"].toArray(), ", ");
+      return mitre.isEmpty() ? QString("—") : mitre;
+    }
     }
   }
 };
@@ -132,8 +153,13 @@ class Window : public QWidget {
   Findings findings;
   Activity activity;
   Chains chains;
+  RiskEntities riskEntities;
+  MitreModel mitreModel;
   QLabel *chainSummary;
+  QLabel *riskSummary;
+  bool showHours() const { return views->currentIndex() == 1; }
   bool showChains() const { return views->currentIndex() == 2; }
+  bool showRisk() const { return views->currentIndex() == 3; }
   void selectChain(int index) {
     if (index < 0 || index >= chains.rowCount() || busy)
       return;
@@ -148,8 +174,9 @@ class Window : public QWidget {
   }
   QTabWidget *views;
   QLabel *peak;
-  bool showHours() const { return views->currentIndex() == 1; }
   bool canExport() const {
+    if (showRisk())
+      return riskEntities.rowCount() > 0;
     if (showChains())
       return chains.rowCount() > 0;
     return showHours() ? activity.rowCount() > 0 : findings.rowCount() > 0;
@@ -184,12 +211,13 @@ class Window : public QWidget {
     scopeControls();
   }
   QLabel *fileLabel, *status, *matched;
-  QLabel *values[4];
-  QPushButton *save, *analyze, *open, *demo;
+  QLabel *values[5];
+  QPushButton *save, *exportBtn, *analyze, *open, *demo;
   QPushButton *saveCsv, *transfer;
   bool checking = false;
   void updateTransfer() {
     transfer->setEnabled(!busy && !checking && !report.isEmpty());
+    exportBtn->setEnabled(!busy && !report.isEmpty());
   }
   QCheckBox follow{"Dosyayı izle"};
   QTimer poll;
@@ -217,14 +245,29 @@ class Window : public QWidget {
   QString sample() const {
     return QCoreApplication::applicationDirPath() + "/events.jsonl";
   }
+  QStringList buildEngineArgs(const QString &format = {}) const {
+    QStringList args{"--hourly", "--chains", "--detect"};
+    if (!format.isEmpty())
+      args << "--format" << format;
+    if (systemScope.currentIndex())
+      args << "--platform" << systemScope.currentData().toString();
+    if (days.isChecked())
+      args << "--from" << firstDay.date().toString(Qt::ISODate)
+           << "--through" << lastDay.date().toString(Qt::ISODate);
+    args << "--" << source << QString::number(threshold.value())
+         << QString::number(minutes.value());
+    return args;
+  }
   void filter() {
     findings.refresh(
         report.value("alerts").toArray(), report.value("chains").toArray(),
         platform.currentData().toString(),
         kind.currentData().toString(), hour.currentData().toString());
     saveCsv->setEnabled(!busy && canExport());
-    matched->setText(QString("%1 bulgu · toplam %2 zincir").arg(findings.rowCount())
-                         .arg(report.value("chains").toArray().size()));
+    matched->setText(QString("%1 bulgu · toplam %2 zincir · %3 MITRE tekniği")
+                         .arg(findings.rowCount())
+                         .arg(report.value("chains").toArray().size())
+                         .arg(report.value("mitre").toArray().size()));
   }
   void toggle(bool working) {
     busy = working;
@@ -245,6 +288,9 @@ class Window : public QWidget {
     updateTransfer();
     chains.refresh(report);
     chainSummary->setText(chains.summary());
+    riskEntities.refresh(report);
+    mitreModel.refresh({});
+    riskSummary->setText(riskEntities.summary());
     // Chain IDs are local to one export. Do not carry them across watch ticks.
     if (kind.itemData(kind.count() - 1).toString().startsWith('#')) {
       if (kind.currentData().toString().startsWith('#'))
@@ -259,6 +305,7 @@ class Window : public QWidget {
     hour.blockSignals(false);
     for (auto v : values)
       v->setText("—");
+    values[4]->setStyleSheet("font:bold 30px;color:#98a4b6");
     filter();
     save->setEnabled(false);
   }
@@ -293,6 +340,9 @@ class Window : public QWidget {
     }
     chains.refresh(report);
     chainSummary->setText(chains.summary());
+    riskEntities.refresh(report);
+    mitreModel.refresh(obj.value("mitre").toArray());
+    riskSummary->setText(riskEntities.summary());
     activity.resetHours(obj.value("hourly_utc").toObject());
     peak->setText(activity.summary());
     for (const auto &bucket : obj.value("hourly_utc").toObject().keys()) {
@@ -307,14 +357,18 @@ class Window : public QWidget {
                   int(obj["alerts"].toArray().size())};
     for (int i = 0; i < 4; ++i)
       values[i]->setNum(nums[i]);
+    const auto riskObj = obj["risk"].toObject();
+    const int score = riskObj.value("overall_score").toInt();
+    const auto level = riskObj.value("level").toString("none");
+    values[4]->setText(QString("%1/100").arg(score));
+    values[4]->setStyleSheet("font:bold 30px;color:" + riskui::levelColor(level).name());
     filter();
     toggle(false);
     status->setText(
         follow.isChecked()
             ? "İzleme açık  ·  Son analiz " +
                   QTime::currentTime().toString("HH:mm:ss")
-            : "Analiz tamamlandı. JSON raporu tüm bulguları ve saatlik "
-              "özeti içerir.");
+            : "Analiz tamamlandı. Risk puanı, MITRE etiketleri ve çoklu dışa aktarım hazır.");
   }
   void load(QString name, bool updating = false) {
     if (name.isEmpty() || busy)
@@ -341,33 +395,79 @@ class Window : public QWidget {
     }
     toggle(true);
     status->setText("Yerel analiz sürüyor…");
-    QStringList args{"--hourly", "--chains"};
-    if (systemScope.currentIndex())
-      args << "--platform" << systemScope.currentData().toString();
-    if (days.isChecked()) {
-      if (firstDay.date() > lastDay.date())
-        return fail("Başlangıç tarihi bitiş tarihinden sonra olamaz.");
-      args << "--from" << firstDay.date().toString(Qt::ISODate)
-           << "--through" << lastDay.date().toString(Qt::ISODate);
-    }
-    args << "--" << source << QString::number(threshold.value()) << QString::number(minutes.value());
-    engine.start(binary(), args);
+    if (days.isChecked() && firstDay.date() > lastDay.date())
+      return fail("Başlangıç tarihi bitiş tarihinden sonra olamaz.");
+    engine.start(binary(), buildEngineArgs());
     limit.start(30000);
   }
   QByteArray snapshot() const {
     QJsonObject result = report;
-    result["parameters"] = QJsonObject{{"minutes", minutes.value()},
-                                       {"threshold", threshold.value()}};
+    auto params = result.value("parameters").toObject();
+    params["minutes"] = minutes.value();
+    params["threshold"] = threshold.value();
+    result["parameters"] = params;
     return QJsonDocument(result).toJson();
+  }
+  // Strict TCF 1.5/1.6 compatible snapshot without v2-only keys or identity strings.
+  QByteArray tcfSnapshot() const {
+    QJsonObject out;
+    out["events"] = report.value("events");
+    out["counts"] = report.value("counts");
+    QJsonArray baseAlerts;
+    for (const auto &v : report.value("alerts").toArray()) {
+      const auto a = v.toObject();
+      const auto reason = a.value("reason").toString();
+      if (reason == "repeated_failures" || reason == "success_after_failures" ||
+          reason == "group_change") {
+        baseAlerts.append(QJsonObject{
+            {"time", a.value("time")},
+            {"line", a.value("line")},
+            {"platform", a.value("platform")},
+            {"reason", reason},
+        });
+      }
+    }
+    out["alerts"] = baseAlerts;
+    if (report.contains("hourly_utc"))
+      out["hourly_utc"] = report.value("hourly_utc");
+    if (report.contains("chains"))
+      out["chains"] = report.value("chains");
+    out["parameters"] = QJsonObject{{"minutes", minutes.value()},
+                                    {"threshold", threshold.value()}};
+    if (report.contains("scope"))
+      out["scope"] = report.value("scope");
+    return QJsonDocument(out).toJson();
   }
   bool exportTo(const QString &name) {
     return !report.isEmpty() && QFileInfo(name) != QFileInfo(source)
            && ui::write(name, snapshot());
   }
+  bool exportFormatted(const QString &format, const QString &name) {
+    if (report.isEmpty() || name.isEmpty() || QFileInfo(name) == QFileInfo(source))
+      return false;
+    if (signature(source) != observed)
+      return false;
+    QProcess proc;
+    proc.start(binary(), buildEngineArgs(format));
+    if (!proc.waitForFinished(30000) || proc.exitStatus() != QProcess::NormalExit ||
+        proc.exitCode() != 0)
+      return false;
+    const auto bytes = proc.readAllStandardOutput();
+    return !bytes.isEmpty() && ui::write(name, bytes);
+  }
+  void promptFormattedExport(const QString &format, const QString &defaultName,
+                             const QString &filterText) {
+    const auto path = QFileDialog::getSaveFileName(this, "Rapor dışa aktar",
+                                                   defaultName, filterText);
+    if (!path.isEmpty())
+      status->setText(exportFormatted(format, path)
+                          ? format.toUpper() + " raporu kaydedildi."
+                          : "Dışa aktarma başarısız. Farklı ve yazılabilir bir dosya seçin.");
+  }
   void openTcf() {
     if (busy || checking || report.isEmpty())
       return;
-    const auto data = snapshot();
+    const auto data = tcfSnapshot();
     if (data.size() > handoff::limit) {
       status->setText("Rapor 1 MiB sınırını aşıyor. Daha küçük bir olay dosyası seçin.");
       return;
@@ -409,19 +509,31 @@ class Window : public QWidget {
 public:
   Window() {
     setWindowTitle("AĞKOR · Olay inceleme");
-    resize(1040, 734);
+    resize(1160, 760);
     auto col = new QVBoxLayout(this);
     col->setContentsMargins(28, 25, 28, 22);
-    col->setSpacing(18);
-    auto top = ui::header("AĞKOR", "Olay inceleme · 1.6", "A");
+    col->setSpacing(16);
+    auto top = ui::header("AĞKOR", "Olay inceleme · 2.0", "A");
     demo = ui::button("Örnek");
     open = ui::button("Dosya aç");
     save = ui::button("JSON kaydet");
+    exportBtn = ui::button("Rapor aktar");
+    auto *exportMenu = new QMenu(exportBtn);
+    exportMenu->addAction("HTML Yönetici Raporu (.html)", this, [this] {
+      promptFormattedExport("html", "agkor-report.html", "HTML (*.html)");
+    });
+    exportMenu->addAction("Markdown Raporu (.md)", this, [this] {
+      promptFormattedExport("markdown", "agkor-report.md", "Markdown (*.md)");
+    });
+    exportMenu->addAction("SARIF 2.1.0 (.sarif.json)", this, [this] {
+      promptFormattedExport("sarif", "agkor-report.sarif.json", "SARIF (*.sarif.json *.sarif *.json)");
+    });
+    exportBtn->setMenu(exportMenu);
     transfer = ui::button("TCF’de aç", true);
-    transfer->setToolTip("Seçilen analiz kapsamındaki raporu TCF ile aç. Tablo filtreleri aktarımı etkilemez.");
+    transfer->setToolTip("Seçilen analiz kapsamındaki raporu TCF 1.5/1.6 uyumlu biçimde aç.");
     connect(transfer, &QPushButton::clicked, this, &Window::openTcf);
     saveCsv = ui::button("Görünümü CSV kaydet");
-    for (auto b : {demo, open, saveCsv, save, transfer})
+    for (auto b : {demo, open, saveCsv, save, exportBtn, transfer})
       top->addWidget(b);
     col->addLayout(top);
     auto options = new QHBoxLayout;
@@ -499,13 +611,13 @@ public:
     auto cards = new QHBoxLayout;
     cards->setSpacing(12);
     const QStringList titles = {"Toplam olay", "Başarısız giriş",
-                                "Başarılı giriş", "Toplam bulgu"};
-    const QStringList colors = {"#eef2fa", "#ffab98", "#79ddc5", "#f1c77e"};
-    for (int i = 0; i < 4; ++i) {
+                                "Başarılı giriş", "Toplam bulgu", "Genel risk"};
+    const QStringList colors = {"#eef2fa", "#ffab98", "#79ddc5", "#f1c77e", "#98a4b6"};
+    for (int i = 0; i < 5; ++i) {
       auto panel = new QFrame;
       panel->setStyleSheet("QFrame{background:#1a202b;border-radius:12px}");
       auto card = new QVBoxLayout(panel);
-      card->setContentsMargins(18, 14, 18, 14);
+      card->setContentsMargins(16, 12, 16, 12);
       card->addWidget(ui::label(titles[i], "color:#b4bece"));
       values[i] = ui::label("—", "font:bold 30px;color:" + colors[i]);
       card->addWidget(values[i]);
@@ -527,8 +639,8 @@ public:
     platform.addItem("Windows", "windows");
     platform.addItem("Linux", "linux");
     kind.addItem("Tüm bulgular", "");
-    for (auto code :
-         {"repeated_failures", "success_after_failures", "group_change"})
+    for (auto code : {"repeated_failures", "success_after_failures", "group_change",
+                      "password_spray", "multi_host_burst", "off_hours_activity"})
       kind.addItem(Findings::reason(code), code);
     kind.addItem("Zincire bağlı", "linked");
     kind.addItem("Grup değişimli zincir", "three");
@@ -545,14 +657,16 @@ public:
     table->setShowGrid(false);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft |
-                                                   Qt::AlignVCenter);
+    table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
-    table->setColumnWidth(0, 220);
-    table->setColumnWidth(1, 150);
-    table->setColumnWidth(3, 90);
-    table->setColumnWidth(4, 90);
+    table->setColumnWidth(0, 185);
+    table->setColumnWidth(1, 100);
+    table->setColumnWidth(3, 70);
+    table->setColumnWidth(4, 75);
+    table->setColumnWidth(5, 85);
+    table->setColumnWidth(6, 150);
     alertsLayout->addWidget(table, 1);
+
     auto *activityPane = new QWidget;
     auto *activityLayout = new QVBoxLayout(activityPane);
     activityLayout->setContentsMargins(0, 12, 0, 0);
@@ -571,12 +685,13 @@ public:
     hourTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     activityLayout->addWidget(hourTable, 1);
     views->addTab(activityPane, "Saatlik dağılım");
+
     auto *chainPane = new QWidget;
     auto *chainLayout = new QVBoxLayout(chainPane);
     chainLayout->setContentsMargins(0, 12, 0, 0);
     chainSummary = ui::label("", "color:#f1c77e;font-weight:bold");
     chainLayout->addWidget(chainSummary);
-    chainLayout->addWidget(ui::label("Tüm zincirler   ·   Adımlar arasındaki süreler   ·   Bulguları görmek için satıra çift tıkla.", "color:#b4bece"));
+    chainLayout->addWidget(ui::label("Tüm zincirler   ·   Adımlar arasındaki süreler ve risk puanları   ·   Bulguları görmek için satıra çift tıkla.", "color:#b4bece"));
     auto *chainTable = new QTableView;
     chainTable->setModel(&chains);
     chainTable->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -593,12 +708,47 @@ public:
     });
     chainLayout->addWidget(chainTable, 1);
     views->addTab(chainPane, "Olay zincirleri");
+
+    auto *riskPane = new QWidget;
+    auto *riskLayout = new QVBoxLayout(riskPane);
+    riskLayout->setContentsMargins(0, 12, 0, 0);
+    riskSummary = ui::label("", "color:#f1c77e;font-weight:bold");
+    riskLayout->addWidget(riskSummary);
+    riskLayout->addWidget(ui::label("Anonim hesap / kaynak risk puanları (0–100) ve MITRE ATT&CK kapsamı. Ham kimlikler raporda yer almaz.", "color:#b4bece"));
+    auto *entityTable = new QTableView;
+    entityTable->setModel(&riskEntities);
+    entityTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    entityTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    entityTable->setShowGrid(false);
+    entityTable->setAlternatingRowColors(true);
+    entityTable->verticalHeader()->hide();
+    entityTable->verticalHeader()->setDefaultSectionSize(40);
+    entityTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    entityTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    entityTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    riskLayout->addWidget(entityTable, 2);
+    auto *mitreTable = new QTableView;
+    mitreTable->setModel(&mitreModel);
+    mitreTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    mitreTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    mitreTable->setShowGrid(false);
+    mitreTable->setAlternatingRowColors(true);
+    mitreTable->verticalHeader()->hide();
+    mitreTable->verticalHeader()->setDefaultSectionSize(38);
+    mitreTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    mitreTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    riskLayout->addWidget(mitreTable, 1);
+    views->addTab(riskPane, "Risk ve MITRE");
+
     col->addWidget(views, 1);
     connect(hourTable, &QTableView::activated, this, [this](const QModelIndex &index) {
       selectHour(index.row());
     });
     connect(views, &QTabWidget::currentChanged, this, [this] {
-      saveCsv->setText(showChains() ? "Zincirleri CSV kaydet" : showHours() ? "Saatleri CSV kaydet" : "Görünümü CSV kaydet");
+      saveCsv->setText(showRisk()     ? "Risk özetini CSV kaydet"
+                       : showChains() ? "Zincirleri CSV kaydet"
+                       : showHours()  ? "Saatleri CSV kaydet"
+                                      : "Görünümü CSV kaydet");
       saveCsv->setEnabled(!busy && canExport());
     });
     status = ui::label("", "color:#a9b5c5");
@@ -623,10 +773,17 @@ public:
     });
     connect(analyze, &QPushButton::clicked, this, [this] { load(source); });
     connect(saveCsv, &QPushButton::clicked, this, [this] {
-      const auto data = showChains() ? chains.csv() : showHours() ? activity.csv() : findings.csv();
+      const auto data = showRisk()     ? riskEntities.csv()
+                        : showChains() ? chains.csv()
+                        : showHours()  ? activity.csv()
+                                       : findings.csv();
       const auto input = source;
+      const auto defName = showRisk()     ? "risk-ozeti.csv"
+                           : showChains() ? "zincirler.csv"
+                           : showHours()  ? "saatler.csv"
+                                          : "bulgular.csv";
       const auto path = QFileDialog::getSaveFileName(
-          this, "Görünen satırları kaydet", showChains() ? "zincirler.csv" : showHours() ? "saatler.csv" : "bulgular.csv", "CSV (*.csv)");
+          this, "Görünen satırları kaydet", defName, "CSV (*.csv)");
       if (!path.isEmpty())
         status->setText(QFileInfo(path) != QFileInfo(input) && QFileInfo(path) != QFileInfo(source) &&
                                 ui::write(path, data)
@@ -659,8 +816,10 @@ public:
     };
     finish();
     QTemporaryDir tmp;
-    if (!tmp.isValid() || findings.rowCount() != 3 || !save->isEnabled()) {
-      std::cerr << "test failed at " << __LINE__ << "\n";
+    if (!tmp.isValid() || findings.rowCount() != 3 || !save->isEnabled() ||
+        !exportBtn->isEnabled() || mitreModel.rowCount() < 3 ||
+        riskEntities.rowCount() < 2 || values[4]->text() != "75/100") {
+      std::cerr << "test failed at " << __LINE__ << " risk=" << values[4]->text().toStdString() << "\n";
       return false;
     }
     if (!screen.isEmpty() && !grab().save(screen)) {
@@ -675,7 +834,7 @@ public:
     finish();
     if (findings.rowCount() != 2 || coverage->text() != "4 / 6 olay" ||
         report["scope"].toObject()["platform"] != "windows" ||
-        !transfer->isEnabled() || !findings.csv().contains(",4,1"))
+        !transfer->isEnabled() || !findings.csv().contains(",4,1,35,T1110"))
       return false;
     const auto scoped = qEnvironmentVariable("AGKOR_SCOPE_SCREENSHOT");
     if (!scoped.isEmpty() && !grab().save(scoped))
@@ -689,9 +848,14 @@ public:
     if (report.contains("scope") || findings.rowCount() != 3)
       return false;
     views->setCurrentIndex(2);
-    if (chains.rowCount() != 1 || !chains.csv().contains(",4,5,,60000,\r\n") ||
+    if (chains.rowCount() != 1 || !chains.csv().contains(",4,5,,60000,,65,T1078;T1110\r\n") ||
         !saveCsv->isEnabled() || chains.csv().contains("demo"))
       return false;
+    views->setCurrentIndex(3);
+    if (!saveCsv->isEnabled() || riskEntities.csv().contains("demo") ||
+        !riskEntities.csv().contains("acct-1"))
+      return false;
+    views->setCurrentIndex(2);
     selectChain(0);
     if (views->currentIndex() != 0 || findings.rowCount() != 2 ||
         kind.currentData().toString() != "#1")
@@ -713,8 +877,8 @@ public:
     if (findings.rowCount() != 0)
       return false;
     kind.setCurrentIndex(kind.findData("linked"));
-    if (findings.rowCount() != 2 || !findings.csv().contains(",4,1\r\n") ||
-        !findings.csv().contains(",5,1\r\n"))
+    if (findings.rowCount() != 2 || !findings.csv().contains(",4,1,35,T1110\r\n") ||
+        !findings.csv().contains(",5,1,70,T1078;T1110\r\n"))
       return false;
     kind.setCurrentIndex(0);
     if (hour.count() != 2)
@@ -726,7 +890,7 @@ public:
       return false;
     }
     if (!saveCsv->isEnabled() || findings.csv().count('\n') != 2 ||
-        !findings.csv().contains(",linux,group_change,6") ||
+        !findings.csv().contains(",linux,group_change,6,,45,T1098") ||
         findings.csv().contains("demo"))
       return false;
     auto path = tmp.filePath("report.json");
@@ -740,13 +904,40 @@ public:
       return false;
     }
     auto data = f.readAll();
-    if (data.contains("demo") ||
-        QJsonDocument::fromJson(data)["alerts"].toArray().size() != 3) {
+    const auto parsed = QJsonDocument::fromJson(data).object();
+    if (data.contains("demo") || data.contains("lab") || data.contains("box") ||
+        parsed["alerts"].toArray().size() != 3 || !parsed["risk"].isObject() ||
+        !parsed["mitre"].isArray()) {
       std::cerr << "test failed at " << __LINE__ << "\n";
       return false;
     }
-    if (!transfer->isEnabled() || data != snapshot() ||
-        data.contains("account") || data.contains("host") ||
+    // Verify multi-format export (HTML, Markdown, SARIF 2.1.0) without identity leaks
+    const auto htmlPath = tmp.filePath("report.html");
+    const auto mdPath = tmp.filePath("report.md");
+    const auto sarifPath = tmp.filePath("report.sarif.json");
+    if (!exportFormatted("html", htmlPath) || !exportFormatted("markdown", mdPath) ||
+        !exportFormatted("sarif", sarifPath) || exportFormatted("html", source)) {
+      std::cerr << "test failed at " << __LINE__ << "\n";
+      return false;
+    }
+    auto readAll = [](const QString &p) {
+      QFile file(p);
+      return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+    };
+    const auto htmlData = readAll(htmlPath);
+    const auto mdData = readAll(mdPath);
+    const auto sarifData = readAll(sarifPath);
+    if (!htmlData.contains("<!DOCTYPE html>") || htmlData.contains("demo") ||
+        !mdData.contains("# AĞKOR Incident Report") || mdData.contains("demo") ||
+        QJsonDocument::fromJson(sarifData).object()["version"] != "2.1.0" ||
+        sarifData.contains("demo")) {
+      std::cerr << "test failed at " << __LINE__ << "\n";
+      return false;
+    }
+    // Verify strict TCF 1.5/1.6 compatible snapshot & memfd handoff
+    const auto tcfData = tcfSnapshot();
+    if (!transfer->isEnabled() || tcfData.contains("demo") ||
+        tcfData.contains("account") || tcfData.contains("host") ||
         handoff::compatible("TULPAR 1.4.0") || !handoff::compatible("TULPAR 1.5.0"))
       return false;
 #ifdef Q_OS_LINUX
@@ -755,13 +946,51 @@ public:
     QFile received(tmp.filePath("received.json"));
     reader.setStandardOutputFile(received.fileName());
     if (handoff::start(reader, QByteArray(handoff::limit + 1, ' ')) ||
-        !handoff::start(reader, data))
+        !handoff::start(reader, tcfData))
       return false;
-    for (int i = 0; i < 200 && received.size() != data.size(); ++i)
+    for (int i = 0; i < 200 && received.size() != tcfData.size(); ++i)
       QThread::msleep(10);
-    if (!received.open(QIODevice::ReadOnly) || received.readAll() != data)
+    if (!received.open(QIODevice::ReadOnly) || received.readAll() != tcfData)
       return false;
 #endif
+    // Test password spray detection in desktop UI
+    const auto sprayFile = tmp.filePath("spray.jsonl");
+    QByteArray sprayRows =
+        "{\"time\":\"2026-01-08T09:10:00Z\",\"platform\":\"windows\",\"host\":\"dc01\",\"account\":\"a1\",\"source_ip\":\"198.51.100.42\",\"event\":4625}\n"
+        "{\"time\":\"2026-01-08T09:10:20Z\",\"platform\":\"windows\",\"host\":\"dc01\",\"account\":\"a2\",\"source_ip\":\"198.51.100.42\",\"event\":4625}\n"
+        "{\"time\":\"2026-01-08T09:10:40Z\",\"platform\":\"windows\",\"host\":\"dc01\",\"account\":\"a3\",\"source_ip\":\"198.51.100.42\",\"event\":4625}\n";
+    if (!ui::write(sprayFile, sprayRows))
+      return false;
+    load(sprayFile);
+    finish();
+    if (findings.rowCount() != 1 || !findings.csv().contains("password_spray") ||
+        !findings.csv().contains("T1110.003") || findings.csv().contains("198.51.100.42")) {
+      std::cerr << "test failed at " << __LINE__ << "\n";
+      return false;
+    }
+    const auto burstFile = tmp.filePath("offhours.jsonl");
+    QByteArray burstRows =
+        "{\"time\":\"2026-01-03T02:10:00Z\",\"platform\":\"linux\",\"host\":\"eu-gw\",\"account\":\"ops\",\"location\":\"DE-FRA\",\"event\":\"session_open\"}\n"
+        "{\"time\":\"2026-01-03T02:12:00Z\",\"platform\":\"linux\",\"host\":\"us-gw\",\"account\":\"ops\",\"location\":\"US-NYC\",\"event\":\"session_open\"}\n";
+    if (!ui::write(burstFile, burstRows))
+      return false;
+    load(burstFile);
+    finish();
+    if (findings.rowCount() != 2 || values[4]->text() != "100/100" ||
+        !findings.csv().contains("off_hours_activity") ||
+        !findings.csv().contains("multi_host_burst") ||
+        !findings.csv().contains("T1021;T1078") ||
+        findings.csv().contains("DE-FRA") || findings.csv().contains("ops")) {
+      std::cerr << "test failed at " << __LINE__ << "\n";
+      return false;
+    }
+    kind.setCurrentIndex(kind.findData("multi_host_burst"));
+    if (findings.rowCount() != 1) {
+      std::cerr << "test failed at " << __LINE__ << "\n";
+      return false;
+    }
+    load(sample());
+    finish();
     threshold.setValue(4);
     if (save->isEnabled() || transfer->isEnabled()) {
       std::cerr << "test failed at " << __LINE__ << "\n";
@@ -811,7 +1040,7 @@ public:
     load(across);
     finish();
     views->setCurrentIndex(2);
-    if (!chains.csv().contains(",2,3,1,3150,2050\r\n") ||
+    if (!chains.csv().contains(",2,3,1,3150,2050,95,T1078;T1098;T1110\r\n") ||
         chains.data(chains.index(0, 4), Qt::DisplayRole) != "00:00:02.050")
       return false;
     const auto shotChains = qEnvironmentVariable("AGKOR_CHAIN_SCREENSHOT");
@@ -827,12 +1056,13 @@ public:
     return !save->isEnabled() && findings.rowCount() == 0 && !busy;
   }
 };
+
 int main(int argc, char **argv) {
   QApplication app(argc, argv);
   app.setDesktopFileName("agkor-desktop");
-  app.setApplicationVersion("1.6.0");
+  app.setApplicationVersion("2.0.0");
   if (app.arguments().contains("--version")) {
-    std::cout << "AĞKOR 1.6.0\n";
+    std::cout << "AĞKOR 2.0.0\n";
     return 0;
   }
   ui::theme(app);

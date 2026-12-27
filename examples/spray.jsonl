@@ -1,0 +1,8 @@
+{"time":"2026-01-08T09:10:00Z","platform":"windows","host":"corp-dc01","account":"ayse.k","source_ip":"198.51.100.42","event":4625}
+{"time":"2026-01-08T09:10:25Z","platform":"windows","host":"corp-dc01","account":"mehmet.t","source_ip":"198.51.100.42","event":4625}
+{"time":"2026-01-08T09:10:50Z","platform":"linux","host":"edge-bastion","account":"emre.b","source_ip":"203.0.113.15","event":"auth_failed"}
+{"time":"2026-01-08T09:11:10Z","platform":"windows","host":"corp-dc01","account":"elif.d","source_ip":"198.51.100.42","event":4625}
+{"time":"2026-01-08T09:11:35Z","platform":"windows","host":"corp-dc01","account":"can.y","source_ip":"198.51.100.42","event":4625}
+{"time":"2026-01-08T09:12:00Z","platform":"windows","host":"corp-dc01","account":"deniz.s","source_ip":"198.51.100.42","event":4625}
+{"time":"2026-01-08T09:12:30Z","platform":"windows","host":"corp-dc01","account":"deniz.s","source_ip":"198.51.100.42","event":4624}
+{"time":"2026-01-08T09:13:05Z","platform":"windows","host":"corp-dc01","account":"deniz.s","source_ip":"198.51.100.42","event":4732}

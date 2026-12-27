@@ -1,10 +1,10 @@
 CXXFLAGS ?= -O2 -Wall -Wextra
 .PHONY: all test
 all: build/agkor-desktop build/agkor build/events.jsonl
-build/agkor-desktop: desktop/main.cpp desktop/ui.h desktop/activity.h desktop/chains.h desktop/handoff.h
+build/agkor-desktop: desktop/main.cpp desktop/ui.h desktop/activity.h desktop/chains.h desktop/handoff.h desktop/risk.h
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -std=c++17 -fPIC $< -o $@ $(shell pkg-config --cflags --libs Qt6Widgets)
-build/agkor: src/main.rs src/lib.rs Cargo.toml Cargo.lock
+build/agkor: src/main.rs src/lib.rs src/report.rs Cargo.toml Cargo.lock
 	mkdir -p build
 	cargo build --release --locked
 	cp target/release/agkor $@

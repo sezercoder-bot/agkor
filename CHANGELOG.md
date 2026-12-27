@@ -1,3 +1,27 @@
+# AĞKOR 2.0.0 · 2026-12-27
+
+**Yeni savunma kuralları, risk puanlama (0–100), MITRE ATT&CK etiketleme ve çoklu rapor dışa aktarımı.** Masaüstünde **Genel risk** kartı, **Risk ve MITRE** sekmesi ve **Rapor aktar** menüsüyle (HTML, Markdown, SARIF 2.1.0) olayları çevrimdışı incele. **Bulgular** ve **Olay zincirleri** tabloları artık risk puanı ve MITRE teknik kimliklerini gösterir. **TCF’de aç** düğmesi TCF 1.5/1.6 ile tam uyumlu çekirdek JSON aktarımını korur.
+
+Yeni örnek veri kümeleri `examples/spray.jsonl` (parola püskürtme + püskürtme sonrası giriş) ve `examples/offhours.jsonl` (hafta sonu / mesai dışı etkinlik, çoklu makine / olanaksız yolculuk patlaması ve üç aşamalı zincir) ile yeni kuralları hemen dene. Ham kullanıcı, makine, IP, konum ve dosya adları hiçbir rapora yazılmaz; varlık riskleri yalnızca anonim kimlikler (`acct-1`, `src-1`) ve satır numaralarıyla gösterilir.
+
+The Rust engine (`src/lib.rs`, `src/report.rs`, `src/main.rs`), Python CLI (`agkor.py`, `watch.py`), and Qt6 desktop (`desktop/`) now share v2.0.0 defensive detection, scoring, and reporting with **zero new external Cargo crates**:
+
+- **Defensive detection rules (`--detect`):**
+  - `password_spray` (`--spray-threshold`, default `3`): multiple distinct accounts failing from the same optional `source_ip` (or `(platform, host)` fallback) within the sliding window (`MITRE T1110.003`).
+  - `multi_host_burst` (`--multi-host-threshold`, default `3`): rapid multi-host sign-ins or distinct optional `location` values (impossible travel) for the same account within the window (`MITRE T1078`, `T1021`).
+  - `off_hours_activity` (`--work-hours HH-HH`, default `08-18` UTC): off-hours and weekend UTC anomaly detection and scoring (`MITRE T1078`).
+- **Deterministic risk scoring (0–100) & MITRE ATT&CK tagging:** per-alert, per-chain, per-anonymized-account (`acct-N`), per-anonymized-source (`src-N`), and overall severity bands (`none`, `low`, `medium`, `high`, `critical`) with `T1110`, `T1110.003`, `T1078`, `T1098`, and `T1021` mappings.
+- **Multi-format incident report export (`--format json|markdown|html|sarif`):** pretty JSON, structured Markdown, self-contained offline HTML5 executive report, and valid OASIS SARIF 2.1.0 (`AGKOR001`–`AGKOR006`).
+- **100% v1.5/v1.6 backward compatibility:** running `agkor` / `agkor.py` / `watch.py` without `--detect` or non-JSON `--format` preserves the exact v1.6 JSON schema and TCF 1.5/1.6 compatibility.
+
+```sh
+./build/agkor --hourly --chains --detect examples/spray.jsonl
+./build/agkor --hourly --chains --format html examples/offhours.jsonl > executive-report.html
+./build/agkor --hourly --chains --format sarif examples/offhours.jsonl > findings.sarif.json
+python3 agkor.py --hourly --chains --detect --format markdown examples/spray.jsonl
+python3 watch.py examples/spray.jsonl --once --detect
+```
+
 # AĞKOR 1.6.0 · 2026-12-20
 
 **Analiz kapsamı** bölümünde Windows veya Linux seç. **Tarih · UTC** ile ilk ve son günü belirtip **Analiz et** düğmesine bas. Örnekte 1 Ocak 2026 için Windows seçersen 6 olayın 4’ü analize girer. **Sıfırla** tüm dosyayı yeniden inceler. Başka dosya açmak kapsamı sıfırlar. Kapsamı düzenlemek dosya izlemeyi durdurur.
